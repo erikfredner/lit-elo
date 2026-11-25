@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -168,6 +169,64 @@ def occupations(a: pd.DataFrame) -> pd.DataFrame:
         out[f"viaf_{form}"] = viaf.str.contains(pat).astype(int)
         out[f"wd_{form}"] = out.wd.str.contains(pat).astype(int)
         out[f"any_{form}"] = out[f"viaf_{form}"] | out[f"wd_{form}"]
+    return out
+
+
+ETHNICITY_CSV = REPO_ROOT / "data" / "author_ethnicity.csv"
+ETHNICITY_EVIDENCE_CSV = REPO_ROOT / "data" / "author_ethnicity_evidence.csv"
+NONWHITE = ["black", "native_american", "latino", "asian_american", "mena", "pacific_islander", "poc_unspecified"]
+POC_GROUPS = ["black", "latino", "asian_american", "native_american", "mena"]   # with ranked authors
+POC_HIGH = 0.9       # an author of color: some non-white group at this confidence
+UNCERTAIN = 0.1      # max non-white confidence in [UNCERTAIN, POC_HIGH): left out of the main comparisons
+GROUP_MIN = 0.5      # the threshold scripts/lookup_ethnicity.py reports groups at
+
+
+def ethnicity(a: pd.DataFrame) -> pd.DataFrame:
+    """Ethnic-group proxy from scripts/lookup_ethnicity.py, indexed like ``a`` (joined on MLAIB heading).
+
+    Columns: conf_<group> and max_nonwhite (confidences); eth, one of "poc" (a non-white group at
+    POC_HIGH or more), "uncertain" (max_nonwhite in [UNCERTAIN, POC_HIGH): Hillerman, Hearn, B. Traven,
+    Saroyan, Nin...), "jewish" (Jewish at GROUP_MIN, not poc) or "white" (the rest: explicitly or
+    presumably white); 0/1 flags poc, jew, wexp (white at GROUP_MIN: explicit evidence, not only
+    presumed), one per POC_GROUPS group among poc authors (Silko is both native_american and latino),
+    poc_web (poc with a Wikidata ethnic-group statement or a Wikipedia identity or descent category, so
+    placed without the MLAIB) and poc_mlaib (poc with MLAIB evidence of strength GROUP_MIN or more);
+    tag_share (share of the author's MLAIB records with a "by <non-white group>" tag).
+    """
+    e = pd.read_csv(ETHNICITY_CSV, keep_default_na=False).set_index("heading")
+    conf = [c for c in e.columns if c.startswith("conf_")]
+    e[conf + ["max_nonwhite"]] = e[conf + ["max_nonwhite"]].apply(pd.to_numeric)
+    out = e.reindex(a.heading)[conf + ["max_nonwhite", "groups", "heritages", "mlaib_records"]].set_axis(a.index)
+    mx = out.max_nonwhite
+    out["eth"] = np.select([mx >= POC_HIGH, mx >= UNCERTAIN, out.conf_jewish >= GROUP_MIN],
+                           ["poc", "uncertain", "jewish"], "white")
+    out["poc"] = (out.eth == "poc").astype(int)
+    out["jew"] = (out.eth == "jewish").astype(int)
+    out["wexp"] = ((out.eth == "white") & (out.conf_white >= GROUP_MIN)).astype(int)
+    for g in POC_GROUPS:
+        out[g] = ((out[f"conf_{g}"] >= GROUP_MIN) & (out.poc == 1)).astype(int)
+
+    ev = pd.read_csv(ETHNICITY_EVIDENCE_CSV, keep_default_na=False)
+    ev = ev[ev.group.isin(NONWHITE)]
+    web = ev[(ev.source == "wikidata") | ((ev.source == "wikipedia") & ev.kind.isin(["identity", "descent"]))]
+    mlaib = ev[ev.source == "mlaib"].assign(strength=lambda x: x.strength.astype(float))
+    mlaib = mlaib.groupby("heading").strength.agg(lambda s: 1 - np.prod(1 - s.values))
+    out["poc_web"] = (a.heading.isin(web.heading).values & (out.poc == 1)).astype(int)
+    out["poc_mlaib"] = ((a.heading.map(mlaib).fillna(0) >= GROUP_MIN).values & (out.poc == 1)).astype(int)
+
+    if str(REPO_ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from lookup_ethnicity import NONWHITE as NW
+    from lookup_ethnicity import load_scan, match_names
+    scan = load_scan()
+    share = {}
+    for h in a.heading:
+        rows = scan.get(h, [])
+        total = sum(n for _, _, n in rows)
+        tagged = sum(n for tags, _, n in rows
+                     if any(g in NW for t in tags for _, g in (match_names(t, whole=False) or ())))
+        share[h] = tagged / total if total else np.nan
+    out["tag_share"] = a.heading.map(share).values
     return out
 
 
