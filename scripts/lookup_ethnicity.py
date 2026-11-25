@@ -43,9 +43,10 @@ Outputs (data/ is gitignored):
   data/author_ethnicity.csv           one row per authors.csv row (see FIELDS)
   data/author_ethnicity_evidence.csv  one row per piece of evidence, for auditing
   data/mlaib_author_groups.csv        the MLAIB scan: records per heading by their
-                                      set of "by" groups (tags; "" for none) and
-                                      whether they name a co-subject (shared);
-                                      reused unless --rescan
+                                      set of "by" groups (tags; "" for none),
+                                      whether they name a co-subject (shared) and
+                                      their year directory (lookup_gender.py uses
+                                      it); reused unless --rescan
 Cache: data/.ethnicity_cache.json (P172 values by QID, categories by article).
 
 Independent of Django. The MLAIB scan takes about 20 seconds on 8 cores; the
@@ -356,14 +357,16 @@ def _by_groups(el):
 
 
 def scan_chunk(paths: list[str]) -> Counter:
-    """{(heading, tags, shared): records}, where tags is the record's "|"-joined, sorted "by" groups for that heading
+    """{(heading, tags, shared, year): records}, where tags is the record's "|"-joined, sorted "by" groups for that heading
 
     A record with no tags counts under tags "". shared is True when a
     <co:basicClassification> naming the heading names another subject author
-    too, so its tags may belong to the other.
+    too, so its tags may belong to the other. year is the record's directory
+    under data/mlaib_data/ ("0000" and "1000" hold undated records).
     """
     counts: Counter = Counter()
     for path in paths:
+        year = Path(path).parent.name
         try:
             root = ET.parse(path).getroot()
         except ET.ParseError:
@@ -383,7 +386,7 @@ def scan_chunk(paths: list[str]) -> Counter:
                     tags[h] |= groups
                     shared[h] |= bool(groups) and len(headings) > 1
         for h, groups in tags.items():
-            counts[(h, "|".join(sorted(g.replace("|", "/") for g in groups)), shared[h])] += 1
+            counts[(h, "|".join(sorted(g.replace("|", "/") for g in groups)), shared[h], year)] += 1
     return counts
 
 
@@ -398,19 +401,26 @@ def scan_mlaib() -> None:
                 print(f"  {k:,}/{len(jobs):,} chunks", flush=True)
     with SCAN_CSV.open("w", newline="", encoding="utf-8") as fh:
         out = csv.writer(fh)
-        out.writerow(["heading", "tags", "shared", "records"])
-        out.writerows([h, t, int(sh), n] for (h, t, sh), n in sorted(counts.items()))
+        out.writerow(["heading", "tags", "shared", "year", "records"])
+        out.writerows([h, t, int(sh), y, n] for (h, t, sh, y), n in sorted(counts.items()))
     print(f"MLAIB: {len(files):,} files → {SCAN_CSV}")
 
 
-def load_scan() -> dict[str, list[tuple[tuple[str, ...], bool, int]]]:
-    """{heading: [(tags, shared, records)]}; a heading's records are the sum over its rows"""
-    scan = defaultdict(list)
+def load_scan(by_year: bool = False) -> dict[str, list[tuple]]:
+    """{heading: [(tags, shared, records)]}, or [(tags, shared, year, records)] if by_year
+
+    A heading's records are the sum over its rows.
+    """
+    counts: dict = defaultdict(Counter)
     with SCAN_CSV.open(encoding="utf-8") as fh:
-        for row in csv.DictReader(fh):
+        reader = csv.DictReader(fh)
+        if by_year and "year" not in (reader.fieldnames or []):
+            raise SystemExit(f"{SCAN_CSV.name} predates the year column: rerun with --rescan")
+        for row in reader:
             tags = tuple(row["tags"].split("|")) if row["tags"] else ()
-            scan[row["heading"]].append((tags, row["shared"] == "1", int(row["records"])))
-    return scan
+            key = (tags, row["shared"] == "1") + ((row["year"],) if by_year else ())
+            counts[row["heading"]][key] += int(row["records"])
+    return {h: [(*key, n) for key, n in c.items()] for h, c in counts.items()}
 
 
 # MLAIB strength = MLAIB_MAX × R(k) × F(share): k tagged records (shared ones counted half) out of the
@@ -466,15 +476,18 @@ def fetch_p172(qids: list[str]) -> dict[str, list[str]]:
     return out
 
 
-def fetch_categories(titles: list[str]) -> dict[str, list[str]]:
-    """{title: its visible English Wikipedia categories}, following redirects; [] for missing pages"""
-    out = {t: [] for t in titles}
-    for start in range(0, len(titles), 50):
-        batch = titles[start:start + 50]
-        params = {"action": "query", "prop": "categories", "titles": "|".join(batch), "cllimit": "max",
-                  "clshow": "!hidden", "redirects": 1, "format": "json"}
+def wikipedia_pages(titles: list[str], params: dict, batch: int = 50):
+    """(requested title, page) for each English Wikipedia page in each response to a prop query
+
+    Follows redirects and continuations; a page can come back in several
+    responses, each with part of its props.
+    """
+    for start in range(0, len(titles), batch):
+        chunk = titles[start:start + batch]
+        wanted = set(chunk)
+        query_params = {"action": "query", "titles": "|".join(chunk), "redirects": 1, "format": "json", **params}
         while True:
-            data = wikidata._json(f"{WIKIPEDIA_API}?{urllib.parse.urlencode(params)}")
+            data = wikidata._json(f"{WIKIPEDIA_API}?{urllib.parse.urlencode(query_params)}")
             query = data.get("query", {})
             back = {}
             for step in ("normalized", "redirects"):
@@ -482,13 +495,19 @@ def fetch_categories(titles: list[str]) -> dict[str, list[str]]:
                     back[n["to"]] = back.get(n["from"], n["from"])
             for page in query.get("pages", {}).values():
                 title = page["title"]
-                while title in back and title not in out:
+                while title in back and title not in wanted:
                     title = back[title]
-                cats = out.setdefault(title, [])
-                cats.extend(c["title"].split(":", 1)[1] for c in page.get("categories", []))
+                yield title, page
             if "continue" not in data:
                 break
-            params.update(data["continue"])
+            query_params.update(data["continue"])
+
+
+def fetch_categories(titles: list[str]) -> dict[str, list[str]]:
+    """{title: its visible English Wikipedia categories}, following redirects; [] for missing pages"""
+    out = {t: [] for t in titles}
+    for title, page in wikipedia_pages(titles, {"prop": "categories", "cllimit": "max", "clshow": "!hidden"}):
+        out.setdefault(title, []).extend(c["title"].split(":", 1)[1] for c in page.get("categories", []))
     return {t: sorted(set(c)) for t, c in out.items()}
 
 
@@ -622,14 +641,14 @@ def main(argv=None) -> int:
         cats = cache["categories"].get(title, []) if title else []
         groups, heritages, total, evidence = score_author(
             cache["p172"].get(row.get("wikidata_id", ""), []), cats, scan.get(heading, []), unmapped)
-        listed = sorted((g for g, c in groups.items() if c >= args.threshold), key=lambda g: -groups[g])
+        listed = sorted((g for g, c in groups.items() if c >= args.threshold), key=lambda g: (-groups[g], g))
         max_nonwhite = max([c for g, c in groups.items() if g in NONWHITE], default=0.0)
         out_rows.append({
             "author_id": row["author_id"], "heading": heading, "viaf_id": row.get("viaf_id", ""),
             "wikidata_id": row.get("wikidata_id", ""), "mlaib_records": total,
             "wikipedia_categories": len(cats) if title else "",
             "groups": ";".join(listed),
-            "heritages": ";".join(f"{h}:{c:.2f}" for h, c in sorted(heritages.items(), key=lambda x: -x[1])
+            "heritages": ";".join(f"{h}:{c:.2f}" for h, c in sorted(heritages.items(), key=lambda x: (-x[1], x[0]))
                                   if c >= MIN_HERITAGE),
             "presumed_white": int(max_nonwhite < args.threshold), "max_nonwhite": f"{max_nonwhite:.3f}",
             **{f"conf_{g}": f"{groups.get(g, 0):.3f}" for g in GROUPS},

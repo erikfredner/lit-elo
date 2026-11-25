@@ -141,7 +141,8 @@ def _record(tmp_path, name, bcs):
                   for role, g in groups)
         + "</co:basicClassification>"
         for authors, groups in bcs)
-    path = tmp_path / f"{name}.xml"
+    (tmp_path / "2010").mkdir(exist_ok=True)
+    path = tmp_path / "2010" / f"{name}.xml"
     path.write_text(f'<r xmlns:co="{co}"><co:descriptors><co:nationalLiteratures>{body}'
                     f'<co:furtherDescriptionOfTopic><co:literaryThemes><co:theme><co:roleIndicator>treatment of'
                     f'</co:roleIndicator><co:group>African Americans</co:group></co:theme></co:literaryThemes>'
@@ -158,8 +159,8 @@ def test_scan_chunk_reads_by_groups_of_the_subject_author_only(tmp_path):
         _record(tmp_path, "c", [(["Faulkner, William(1897-1962)"], [])]),
     ]
     assert E.scan_chunk(paths) == Counter({
-        ("Jones, Gayl(1949- )", "African American women novelists", False): 1,
-        ("Jones, Gayl(1949- )", "African American novelists", True): 1,
-        ("Morrison, Toni(1931-2019)", "African American novelists", True): 1,
-        ("Faulkner, William(1897-1962)", "", False): 1,          # "treatment of" is a subject, not an author
+        ("Jones, Gayl(1949- )", "African American women novelists", False, "2010"): 1,
+        ("Jones, Gayl(1949- )", "African American novelists", True, "2010"): 1,
+        ("Morrison, Toni(1931-2019)", "African American novelists", True, "2010"): 1,
+        ("Faulkner, William(1897-1962)", "", False, "2010"): 1,  # "treatment of" is a subject, not an author
     })
