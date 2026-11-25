@@ -97,9 +97,9 @@ class VariantRunTests(TestCase):
         assert m.elo_a_before == 1000 and m.elo_a_after < 1000
         assert available_scopes("author") == []
 
-        # The fit rates the experiment in its own scope only.
+        # The fit rates the experiment in its own scopes only: the model's and the prompt's pooled one.
         bt.refit("author")
-        assert set(FittedRating.objects.values_list("scope", flat=True)) == {f"model:{SLUG}@plain"}
+        assert set(FittedRating.objects.values_list("scope", flat=True)) == {f"model:{SLUG}@plain", "all@plain"}
 
         # Rebuild keeps it out of the aggregate too.
         rebuild_ratings("author")
@@ -121,3 +121,29 @@ class VariantRunTests(TestCase):
             with pytest.raises(Exception, match="no applied authors batches"):
                 call_command("submit_llm_batch", "--mode", "authors", "--models", "anthropic/claude-haiku-5.5",
                              "--replay-model", SLUG, "--sync", "--dry-run", stdout=out)
+
+
+class PooledVariantFitTests(TestCase):
+    """Each prompt experiment gets a pooled fit over its judges (all@<prompt>), kept apart from "all"."""
+
+    def test_pooled_variant_scope(self):
+        a, b, c = (Author.objects.create(name=n, mlaib_elo=1200, elo_rating=1200) for n in ("A", "B", "C"))
+        plain = judging.resolve_system_prompt("plain")
+        default = SystemPrompt.objects.get(is_default=True)
+
+        def play(x, y, model, prompt):
+            LLMMatchup.all_objects.create(
+                content_type="author", item_a_id=x.pk, item_b_id=y.pk, winner="A", score_a=1.0, model_used=model,
+                system_prompt=prompt, elo_a_before=1200, elo_b_before=1200, elo_a_after=1216, elo_b_after=1184)
+
+        play(a, b, SLUG, plain)
+        play(b, c, "openai/gpt-6-luna", plain)
+        play(c, a, SLUG, default)
+        summary = bt.refit("author")
+        assert summary == {
+            "all": 2, "maker:typesafe": 2, f"model:{SLUG}": 2,                        # default prompt only
+            "all@plain": 3, f"model:{SLUG}@plain": 2, "model:openai/gpt-6-luna@plain": 2,
+        }
+        pooled = {f.item_id: f for f in FittedRating.objects.filter(scope="all@plain")}
+        assert pooled[a.pk].games == 1 and pooled[b.pk].games == 2 and pooled[c.pk].games == 1
+        assert pooled[a.pk].rank == 1 and pooled[c.pk].rank == 3  # A > B > C, from both judges

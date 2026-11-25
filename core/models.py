@@ -78,7 +78,8 @@ class SystemPrompt(models.Model):
     text never changes once matchups point at it. Exactly one prompt is the
     default: its matchups feed the published leaderboards. Matchups under any
     other prompt are experiments, kept off the aggregate/model/maker ladders and
-    rated only in their own ``model:<slug>@<prompt>`` scope.
+    rated only in their own ``model:<slug>@<prompt>`` scope and, fit-only, the
+    prompt's pooled ``all@<prompt>`` scope.
     """
 
     name = models.SlugField(max_length=64, unique=True)
@@ -238,7 +239,9 @@ class FittedRating(models.Model):
     """Bradley–Terry rating of an Author or Work, refit from all matchups.
 
     ``scope`` is ``"all"`` (every judge pooled) or an ``ItemRating`` scope
-    (``model:<slug>`` / ``maker:<maker>``). ``rating`` is on the Elo scale and
+    (``model:<slug>`` / ``maker:<maker>`` / ``model:<slug>@<prompt>``), or
+    ``all@<prompt>``: a prompt experiment's judges pooled, which has no
+    ``ItemRating`` ladder. ``rating`` is on the Elo scale and
     ``se`` is its standard error in the same units. ``rank_lo``/``rank_hi``
     bound the item's leaderboard position (95% of posterior draws). Rows are
     replaced wholesale by ``core.bt.refit``; only items with games appear.

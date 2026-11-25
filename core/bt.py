@@ -23,7 +23,8 @@ from draws of the joint posterior, so correlated items (ones mostly compared
 with each other) get honest rank ranges.
 
 ``refit(content_type)`` fits every scope (all judges pooled, each model, each
-maker, and each ``model:<slug>@<prompt>`` prompt experiment) and replaces the ``FittedRating`` rows that the site displays.
+maker, and for each prompt experiment ``model:<slug>@<prompt>`` plus the
+judges pooled, ``all@<prompt>``) and replaces the ``FittedRating`` rows that the site displays.
 """
 
 from __future__ import annotations
@@ -185,7 +186,9 @@ def refit(content_type: str, sigma: float = DEFAULT_SIGMA) -> dict[str, int]:
         g = (m.item_a_id, m.item_b_id, m.result_a)
         variant = variants.get(m.system_prompt_id)
         scopes = scopes_for(m.model_used, variant)
-        for scope in scopes if variant else ["all", *scopes]:
+        # A prompt experiment also gets its own pooled fit (all@<prompt>), the counterpart of "all";
+        # it is fit-only (no Elo ladder) and, like every variant scope, unpublished.
+        for scope in [*scopes, f"all@{variant}"] if variant else ["all", *scopes]:
             games_by_scope[scope].append(g)
 
     rows, summary = [], {}
