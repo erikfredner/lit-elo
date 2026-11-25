@@ -7,6 +7,10 @@ all judges pooled, each judge under the default prompt, and each prompt
 experiment (``jev@plain`` etc.). Gender and other identity fields come from
 data/authors.csv, joined on VIAF ID (every DB author has one).
 
+Works also get their MLAIB genre tags (genres) and common.work_form's classification:
+form_group (prose/poetry/drama/other), form_mode (fiction/nonfiction prose), form_short,
+form_life, form_graphic, form_popular.
+
 Writes data/analysis/gender/authors.csv and works.csv. Columns per scope:
 r_<scope> (Elo-scale rating), se_<scope>, g_<scope> (games); r_published is the
 site's prior-based rating. Reads the DB only.
@@ -35,7 +39,8 @@ django.setup()
 import pandas as pd  # noqa: E402
 from build_author_work_mapping import _normalize_title  # noqa: E402
 
-from analysis.gender.common import JUDGES, OUT  # noqa: E402
+from analysis.gender.common import JUDGES, OUT, work_form  # noqa: E402
+from core.management.commands.import_csv_data import _author_name  # noqa: E402
 from core.bt import ELO_SCALE, fit  # noqa: E402
 from core.models import Author, FittedRating, LLMMatchup, SystemPrompt, Work  # noqa: E402
 
@@ -76,6 +81,15 @@ def fit_table(content_type: str, ids: list[int]) -> pd.DataFrame:
     return df
 
 
+def work_genres() -> dict[tuple[str, str], str]:
+    """(author name, lowercased title) -> genres string from data/works.csv, keyed as import_csv_data imports."""
+    names = {row["author_id"]: _author_name(row) for row in csv.DictReader(open(REPO_ROOT / "data" / "authors.csv"))}
+    out = {}
+    for row in csv.DictReader(open(REPO_ROOT / "data" / "works.csv")):
+        out.setdefault((names.get(row["author_id"]), row["title"].strip().lower()), row["genres"])
+    return out
+
+
 def main() -> None:
     meta = {row["viaf_id"]: row for row in csv.DictReader(open(REPO_ROOT / "data" / "authors.csv")) if row["viaf_id"]}
     rows = []
@@ -95,10 +109,16 @@ def main() -> None:
         print(f"WARNING: {missing} authors have no gender in data/authors.csv")
     authors = authors.join(fit_table("author", list(authors.index)))
 
-    rows = [dict(id=w.pk, title=w.title, title_norm=_normalize_title(w.title), author_id=w.author_id,
-                 pub=w.publication_year, form=w.form, count=w.mlaib_record_count, mlaib_elo=w.mlaib_elo)
-            for w in Work.objects.all()]
+    genres = work_genres()
+    rows = []
+    for w in Work.objects.select_related("author"):
+        g = genres.get((w.author.name, w.title.lower()), "")
+        rows.append(dict(id=w.pk, title=w.title, title_norm=_normalize_title(w.title), author_id=w.author_id,
+                         pub=w.publication_year, form=w.form, count=w.mlaib_record_count, mlaib_elo=w.mlaib_elo,
+                         genres=g, **{f"form_{k}": v for k, v in work_form(g).items()}))
     works = pd.DataFrame(rows).set_index("id")
+    if missing := (works.genres == "").sum():
+        print(f"WARNING: {missing} works have no genre tags in data/works.csv")
     works = works.join(authors[["name", "heading", "birth", "death", "gender", "count"]].rename(
         columns={"count": "author_count", "name": "author"}), on="author_id")
     works = works.join(fit_table("work", list(works.index)))

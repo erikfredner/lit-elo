@@ -72,9 +72,9 @@ OCCUPATION_FORMS = {
 
 def genre_class(tag: str) -> str:
     """Form class of one MLAIB genre tag (see FORM_CLASSES), or "other" (e.g. "translation")."""
-    tag = re.sub(r"<[^>]+>", "", tag).strip().lower()
-    if tag.startswith("graphic ") or tag in ("comic strip", "comic book", "comic books", "comics", "manga"):
+    if _is_graphic(tag):
         return "media"
+    tag = re.sub(r"<[^>]+>", "", tag).strip().lower()
     words = tag.split()
     if not words:
         return "other"
@@ -83,6 +83,48 @@ def genre_class(tag: str) -> str:
     if words[-1] in _HEAD_NOUNS:
         return _HEAD_NOUNS[words[-1]]
     return next((c for c, pat in _FALLBACK if re.search(pat, tag)), "other")
+
+
+WORK_GROUPS = ["prose", "poetry", "drama", "other"]
+_GROUP = {"fiction": "prose", "prose": "prose", "poetry": "poetry", "drama": "drama", "media": "other"}
+_SHORT = re.compile(r"\bstor(y|ies)\b|\btales?\b|\bfables?\b|\bsketch(es)?\b")
+_LIFE = re.compile(r"autobiograph|memoir|slave narrative|captivity narrative|\bdiar(y|ies)\b|\bjournals?\b|"
+                   r"\bletters\b|life writing")
+
+
+def _is_graphic(tag: str) -> bool:
+    tag = re.sub(r"<[^>]+>", "", tag).strip().lower()
+    return tag.startswith("graphic ") or tag in ("comic strip", "comic book", "comic books", "comics", "manga")
+
+
+def work_form(genres: str) -> dict:
+    """Form of one work from its MLAIB genre tags (data/works.csv ``genres``: up to five, most cited first).
+
+    The work takes the class of its most cited tag that names a form, skipping tags like
+    "translation" (so Cathay is poetry); other tags are mostly records about adaptations or
+    scholarship spanning forms (Of Mice and Men's "drama"). Keys: group (WORK_GROUPS: fiction and
+    nonfiction prose are "prose", screen, libretto and song are "other"; "" if no tag names a form),
+    mode ("fiction" or "nonfiction" for prose, else ""), short (prose fiction whose deciding tag
+    is a story, tale, fable or sketch rather than a novel; NaN outside prose fiction), life (nonfiction
+    with any autobiography, memoir, slave narrative, diary or letters tag: Fun Home is "prose; graphic
+    memoir", Walden "prose; autobiographical prose; essay"; NaN outside nonfiction),
+    graphic (any comics tag: Maus is prose fiction and Fun Home nonfiction, both graphic) and
+    popular (any popular-genre tag, see POPULAR_GENRES).
+    """
+    tags = [t for t in genres.split(";") if t.strip()]
+    deciding = next(((t, genre_class(t)) for t in tags if genre_class(t) != "other"), None)
+    tag, cls = deciding or ("", "")
+    clean = re.sub(r"<[^>]+>", "", tag).strip().lower()
+    mode = {"fiction": "fiction", "prose": "nonfiction"}.get(cls, "")
+    return {
+        "group": _GROUP.get(cls, ""),
+        "mode": mode,
+        "short": float(bool(_SHORT.search(clean)) and "novel" not in clean) if mode == "fiction" else np.nan,
+        "life": float(any(_LIFE.search(t.lower()) for t in tags if genre_class(t) == "prose"))
+        if mode == "nonfiction" else np.nan,
+        "graphic": int(any(_is_graphic(t) for t in tags)),
+        "popular": int(bool(POPULAR_GENRES.search(genres.lower()))),
+    }
 
 
 def form_profile(a: pd.DataFrame) -> pd.DataFrame:
