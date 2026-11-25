@@ -2,25 +2,33 @@
 
 ## Introduction
 
-Empirical studies of literary canons face a fundamental problem: literary canons consist of a finite number of authors and works, but it is not possible to comprehensively enumerate them. As John Guillory influentially argued, it is not possible for a list to ever be complete in any particular time or place because canons are always already contested. Any particular finite canon, such as a new edition of a Norton Anthology, will necessarily be evaluated in relation to both what it includes and what it excludes. And what canon-makers choose to exclude are almost always not recorded.
+Empirical studies of literary canons face a fundamental problem: literary canons consist of a finite number of authors and works, but it is not possible to comprehensively enumerate them. As John Guillory influentially argued, it is not possible for a list to ever be complete in any particular time or place because canons are always already contested. Any particular finite canon, such as a new edition of a Norton Anthology, will necessarily be evaluated in relation to both what it includes and what it excludes. And what canon-makers choose to exclude are rarely recorded.
 
-Less theorized but no less important is that canonicity is not a binary, but a continuum. It is not the case that Herman Melville is canonical but Hamlin Garland is not. Nor is it the case that both Melville and Garland are canonical, and there ends the inquiry. It is that Melville is more canonical than Hamlin Garland, and Garland, in turn, is more canonical than James Wellesley Gally. While I imagine that nearly every scholar of nineteenth-century US literature would agree with the hierarchy of canonicity presented in the previous sentence (assuming they do not adopt the binary view of canonicity), explicit comparisons of this sort are not naturally recurring residua of literary scholarship. And this is limited to a single period, and principally one literary form (prose fiction). Comparisons of the relative canonicity of authors as historically and generically distinct as, say, Cotton Mather, Emily Dickinson, and August Wilson are even rarer (though, again, an intuition of these authors' relative canonicity is hard to dispute when the comparison is forced).
+Less theorized but no less important is that canonicity is not a binary, but a continuum. It is not the case that Herman Melville is canonical but Hamlin Garland is not. Nor is it the case that both Melville and Garland are both canonical, and there ends the inquiry. It is that Melville is more canonical than Hamlin Garland, and Garland, in turn, is more canonical than James Wellesley Gally. While I imagine that nearly every scholar of nineteenth-century US literature would agree with the hierarchy of canonicity presented in the previous sentence (assuming they do not hold the binary view of canonicity), explicit comparisons of this sort are not naturally recurring residua of literary scholarship. Moreover, this comparison is limited to a single general period, and principally one literary form (prose fiction). Comparisons of the relative canonicity of authors as historically and generically distinct as, say, Cotton Mather, Emily Dickinson, and August Wilson are even rarer (though, again, an intuition of these authors' relative canonicity is hard to dispel when the comparison is forced).
 
-As a consequence of its structural incompleteness, the most fruitful technique for the empirical study of the literary canon has been to identify influential proxies of canonicity, such as literary anthologies and bibliographies, and study the canons they construct. Language models (LMs) like Claude and ChatGPT offer another possible proxy. The purpose of this essay is to operationalize and evaluate the American literary canon as constructed by current LMs.
+As a consequence of its structural incompleteness, the most fruitful technique for the empirical study of the literary canon has been to identify influential proxies of canonicity, such as literary anthologies and bibliographies, and study the canons they construct. Language models (LMs) like Claude and ChatGPT offer another possible proxy, and one with a potentially greater influence than other proxies. The purpose of this essay is to operationalize the American literary canon as constructed by several current LMs, and compare it to preexisting proxies.
+
+Another advantage of treating LMs as a proxy for the canon is that they can be adjusted to represent variant canons. The record of items selected for anthologies or the number of articles written about a particular author have a single order of representation. Variant prompts elicit different canons from LMs, and their differences are revealing for theories of the literary canon.
 
 One of Guillory's points about the structural incompleteness of the canon is that the private judgments of actors in the social systems involved in canonization (e.g., the academy) influence its construction even when they those judgments are not explicitly recorded. Syllabi do not indicate which authors a scholar decided not to assign. But that information would be highly informative for the present question.
 
 ### Main findings
 
-Empirical studies of canonicity could benefit from the use of LLMs by seeding them with preexisting data from proxies of canonicity, not merely asking, "What is the canon?"
+Empirical studies of canonicity could benefit from the use of LMs by seeding them with preexisting data from proxies of canonicity, not merely asking them to respond to a prompt like, "List the authors of the American literary canon."
 
-Two different ways of asking the question of canonicity have two very different effects. Asking to role-play as a professor of American literature produces the dead white men canon. Asking which of two authors or works is more likely to be taught in a university course on American literature produces a canon that more closely matches the MLAIB's rankings [tk correct?]
+You can't ask "which is more canonical" in this context, because it attempts to mediate a pseudo-world literature canon that crosses disciplinary boundaries in confounding ways. For example, Hannah Arendt appears as a subject author relatively frequently, but Arendt's significance to philosophy, political theory, and literature are all combined in an unmarked canonical questions, which is why I limit the scope of the inquiry to American literature in particular.
+
+Two different ways of asking the question of canonicity have two very different effects. Asking to role-play as a professor of American literature produces a canon that resembles the one that scholars during the canon wars famously decried as a group of dead white men. Asking which of two authors or works is more likely to be taught in a university course on American literature produces a canon that more closely matches the MLAIB's rankings [tk correct?]
 
 As with Norton Anthologies or the MLAIB, we should not take them as statements of "the" canon, but additional representations thereof. They differ in important ways from other canon proxies. Here, I will be comparing them to the *MLAIB*.
 
-- LMs systematically rate Black authors higher than their MLAIB records imply, but also systematically rate other authors of color lower.
-- LM systematically down-rank works by women authors when compared to their MLAIB rankings, with slight variations in the extent of the canon penalty based on the model queried.
-- LMs structurally favor older authors relative to younger authors and men relative to women. They also penalize genre fiction relative to literary fiction, and fiction relative to other literary forms like poetry, nonfiction, and drama. Crucially, the extent to which this reflects bias in the LMs' weights depends on the extent to which querying models about the literary canon "ought" to bias results towards dead white men.
+- LMs rate Black authors as more canonical than their MLAIB records imply. However, they also rate non-Black authors of color as less canonical.
+- LM rate works by women authors as less canonical than their MLAIB rankings imply. However, this effect differs across different LMs.
+- LMs tend to rate older authors as more canonical than younger authors.
+- LMs systematically rate genre fiction as less canonical than fiction as well as other forms.
+- LMs structurally favor older authors relative to younger authors and men relative to women.
+
+These results raise two questions. First, to the extent that the concept of the literary canon is intrinsically biased, are these models usefully reproducing those biases relative to other metrics like MLAIB? "Should" an LM favor dead white men when characterizing the US literary canon, to the extent that it is reproducing observed judgments?
 
 ## Method
 
@@ -43,13 +51,11 @@ Readers can see the results on the project website:
 
 ### Addressing objections to method
 
-Ethical objections to the use of LLMs. Acknowledge
+Ethical objections to the use of LMs.
+
+Who cares what LMs think? They're not experts. True, but it's worth knowing their implicit canons because this will impact the way that they represent literature to people around the world.
 
 Models, especially frontier models, change constantly, so this only represents a snapshot at a moment in time, and may not reproduce for subsequent iterations.
-
-## Key findings
-
-
 
 ## Future work
 
@@ -59,7 +65,9 @@ The underlying MLAIB data cannot be shared and is not included in the repo.
 
 Code will be made available in a Zenodo repo that will be available by the time of the conference.
 
-## Debates in DH proposal
+## Notes
+
+### Debates in DH proposal
 
 How do large language models (LLMs) rank the US literary canon? Empirical studies of literary canons have long relied on a variety of proxies for canonicity such as selections for literary anthologies, and recognition in disciplinary resources like the MLA
  International Bibliography (MLAIB). However, the first objection to quantitative analyses of canonicity (besides the canon itself) has always been that any given proxy is inadequate to the problem of canonicity as such. So, the strategy has been to collect
