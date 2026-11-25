@@ -6,7 +6,7 @@ but keeps the year directory, so scholarly attention can be split by era.
 Writes, into data/analysis/gender/:
 
   mlaib_author_years.csv   heading, year, n   (records naming the heading; one per record)
-  mlaib_work_years.csv     heading, title_norm, year, n   (one per subject-work mention, as in works.csv)
+  mlaib_work_years.csv     heading, title_norm, year, n   (records naming the work; one per record, as in works.csv)
   mlaib_author_genres.csv  heading, genres, n   (records per heading by the set of genre tags in the
                            record's workGroups, ";"-joined and sorted; "" for untagged records)
 
@@ -30,7 +30,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from build_author_work_mapping import _co, _is_american_lit, _normalize_title  # noqa: E402
+from build_author_work_mapping import _american_classifications, _co, _normalize_title  # noqa: E402
 from normalize_mlaib import parse_work_field  # noqa: E402
 
 SRC = REPO_ROOT / "data" / "mlaib_data"
@@ -57,18 +57,12 @@ def count_chunk(job: tuple[int, list[str]]) -> tuple[Counter, Counter, Counter]:
         descriptors = root.find(f".//{_co('descriptors')}")
         if descriptors is None:
             continue
-        nat_lits = descriptors.find(_co("nationalLiteratures"))
-        if nat_lits is None:
-            continue
         headings = {}
-        for bc in nat_lits.findall(_co("basicClassification")):
-            if not _is_american_lit(bc):
-                continue
-            el = bc.find(_co("subjectAuthor"))
-            if el is None or not (el.text and el.text.strip()):
-                continue
-            heading = el.text.strip()
-            headings.setdefault(heading, _genre_set(bc))
+        work_keys = set()
+        for bc in _american_classifications(descriptors):
+            heads = [el.text.strip() for el in bc.findall(_co("subjectAuthor")) if el.text and el.text.strip()]
+            for heading in heads:
+                headings.setdefault(heading, _genre_set(bc))
             for wg in bc.findall(_co("workGroup")):
                 sw = wg.find(_co("subjectWorks"))
                 if sw is None:
@@ -79,7 +73,8 @@ def count_chunk(job: tuple[int, list[str]]) -> tuple[Counter, Counter, Counter]:
                             title = _normalize_title(parse_work_field(work_el.text.strip())["title"])
                         except Exception:
                             continue
-                        works[(heading, title, year)] += 1
+                        work_keys.update((heading, title, year) for heading in heads)
+        works.update(work_keys)
         for heading, tags in headings.items():
             authors[(heading, year)] += 1
             genres[(heading, tags)] += 1

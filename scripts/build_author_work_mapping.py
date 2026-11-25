@@ -8,7 +8,8 @@ use structured XML that unambiguously distinguishes:
   <co:feature>/<co:theme>      — topics of study (historical events, concepts)
 
 Only American literature records (<co:specificLiteratures> containing
-"American literature") are included.
+"American literature") are included, and record counts are records: an author
+or work named in several blocks or sections of one record counts once.
 
 Outputs:
   data/author_work_mapping.csv  — one row per unique (author, work) pair,
@@ -112,55 +113,68 @@ def _join_isnis(isnis: Counter) -> str:
     return " | ".join(i for i, _ in isnis.most_common())
 
 
-def process_chunk(paths: list[str]) -> list[tuple[str, list[str], str | None, str]]:
-    """Parse a chunk of XML file paths.
+def _american_classifications(descriptors) -> list:
+    """The American-literature <co:basicClassification>s of a record's descriptors.
 
-    Returns a list of (author_raw, isnis, work_raw_or_None, genres_str) tuples,
-    where isnis is the list from _isnis_after. work_raw is None when an author
-    appears in an American lit record without any associated subject works.
+    A record can hold several <co:nationalLiteratures> sections (one per subject
+    author in a comparative study, say), so every section is searched.
     """
-    results: list[tuple[str, list[str], str | None, str]] = []
+    return [
+        bc
+        for nat_lits in descriptors.findall(_co("nationalLiteratures"))
+        for bc in nat_lits.findall(_co("basicClassification"))
+        if _is_american_lit(bc)
+    ]
+
+
+def parse_record(root) -> list[tuple[str, list[str], list[tuple[str, str]]]]:
+    """One (author_raw, isnis, works) per subject author of an American lit record.
+
+    The authors are every direct-child <co:subjectAuthor> of an American
+    <co:basicClassification> (authors named deeper, in themes or techniques, are
+    not subjects). A block naming several authors ("Upton, Bertha and Upton,
+    Florence Kate") lists their joint works after them, so each gets them all.
+    An author appears once however many blocks name them, so that counting these
+    tuples counts records; works are the unique (work_raw, genres_str) pairs,
+    with the genres of every block that lists the work.
+    """
+    descriptors = root.find(f".//{_co('descriptors')}")
+    if descriptors is None:
+        return []
+    authors: dict[str, dict] = {}
+    for bc in _american_classifications(descriptors):
+        heads = [el for el in bc.findall(_co("subjectAuthor")) if el.text and el.text.strip()]
+        if not heads:
+            continue
+        works: list[tuple[str, list[str]]] = []
+        for wg in bc.findall(_co("workGroup")):
+            sw = wg.find(_co("subjectWorks"))
+            if sw is None:
+                continue
+            genres = _genres_from_work_group(wg)
+            works += [(w.text.strip(), genres) for w in sw.findall(_co("work")) if w.text and w.text.strip()]
+        for el in heads:
+            entry = authors.setdefault(el.text.strip(), {"isnis": [], "works": {}})
+            entry["isnis"] += [i for i in _isnis_after(bc, el) if i not in entry["isnis"]]
+            for work_raw, genres in works:
+                seen = entry["works"].setdefault(work_raw, [])
+                seen += [g for g in genres if g not in seen]
+    return [
+        (h, e["isnis"], [(w, ";".join(g)) for w, g in e["works"].items()])
+        for h, e in authors.items()
+    ]
+
+
+def process_chunk(paths: list[str]) -> list[list[tuple[str, list[str], list[tuple[str, str]]]]]:
+    """parse_record for each parseable XML file in a chunk (one list per record)."""
+    results = []
     for path in paths:
         try:
             root = ET.parse(path).getroot()
         except ET.ParseError:
             print(f"WARN: parse error in {path}", file=sys.stderr, flush=True)
             continue
-
-        descriptors = root.find(f".//{_co('descriptors')}")
-        if descriptors is None:
-            continue
-        nat_lits = descriptors.find(_co("nationalLiteratures"))
-        if nat_lits is None:
-            continue
-
-        for bc in nat_lits.findall(_co("basicClassification")):
-            if not _is_american_lit(bc):
-                continue
-
-            # Only the DIRECT child <co:subjectAuthor> of <co:basicClassification>.
-            # (Avoids picking up authors named in <co:literaryTechniques> blocks.)
-            author_el = bc.find(_co("subjectAuthor"))
-            if author_el is None or not (author_el.text and author_el.text.strip()):
-                continue
-            author_raw = author_el.text.strip()
-            isnis = _isnis_after(bc, author_el)
-
-            found_works = False
-            for wg in bc.findall(_co("workGroup")):
-                genres_str = ";".join(_genres_from_work_group(wg))
-                sw = wg.find(_co("subjectWorks"))
-                if sw is None:
-                    continue
-                for work_el in sw.findall(_co("work")):
-                    if work_el.text and work_el.text.strip():
-                        results.append((author_raw, isnis, work_el.text.strip(), genres_str))
-                        found_works = True
-
-            if not found_works:
-                # Author present but no subject works listed in this record.
-                results.append((author_raw, isnis, None, ""))
-
+        results.append(parse_record(root))
     return results
 
 
@@ -301,6 +315,66 @@ def regenerate_from_csv(data_dir: Path) -> None:
     _write_import_csvs(data_dir, pres_sorted, rows_sorted)
 
 
+def _add_record(record: list, author_map: dict, work_map: dict) -> None:
+    """Add one record's parse_record tuples to the author and work tallies.
+
+    Each author and each of their works gains one record, however many headings
+    or titles in the record parse to the same aggregation key.
+    """
+    seen_authors: set[tuple] = set()
+    seen_works: set[tuple] = set()
+    for author_raw, isnis, works in record:
+        try:
+            ap = parse_author_field(author_raw)
+        except Exception:
+            continue
+
+        a_key = _author_agg_key(ap)
+        if a_key not in author_map:
+            author_map[a_key] = {
+                "author_raw": author_raw,
+                "last_name": ap["last_name"],
+                "first_name": ap["first_name"],
+                "birth_year": ap["birth"] or "",
+                "death_year": ap["death"] or "",
+                "isnis": Counter(),
+                "record_count": 0,
+            }
+        if a_key not in seen_authors:
+            seen_authors.add(a_key)
+            author_map[a_key]["record_count"] += 1
+        author_map[a_key]["isnis"].update(isnis)
+
+        for work_raw, genres_str in works:
+            try:
+                wp = parse_work_field(work_raw)
+            except Exception:
+                continue
+
+            w_key = (*a_key, _normalize_title(wp["title"]))
+            if w_key not in work_map:
+                work_map[w_key] = {
+                    "author_raw": author_raw,
+                    "last_name": ap["last_name"],
+                    "first_name": ap["first_name"],
+                    "birth_year": ap["birth"] or "",
+                    "death_year": ap["death"] or "",
+                    "work_title": wp["title"],
+                    "work_year": wp["year"] or "",
+                    "genres": Counter(),
+                    "record_count": 0,
+                }
+            if w_key in seen_works:
+                continue
+            seen_works.add(w_key)
+            entry = work_map[w_key]
+            entry["record_count"] += 1
+            for g in genres_str.split(";"):
+                g = g.strip()
+                if g:
+                    entry["genres"][g] += 1
+
+
 def main() -> None:
     import argparse
 
@@ -351,57 +425,8 @@ def main() -> None:
     processed = 0
     with Pool(n_workers) as pool:
         for chunk_results in pool.imap_unordered(process_chunk, chunks):
-            for author_raw, isnis, work_raw, genres_str in chunk_results:
-                try:
-                    ap = parse_author_field(author_raw)
-                except Exception:
-                    continue
-
-                a_key = _author_agg_key(ap)
-
-                # Track author presence (whether or not they have works here)
-                if a_key not in author_map:
-                    author_map[a_key] = {
-                        "author_raw": author_raw,
-                        "last_name": ap["last_name"],
-                        "first_name": ap["first_name"],
-                        "birth_year": ap["birth"] or "",
-                        "death_year": ap["death"] or "",
-                        "isnis": Counter(),
-                        "record_count": 0,
-                    }
-                author_map[a_key]["record_count"] += 1
-                author_map[a_key]["isnis"].update(isnis)
-
-                if work_raw is None:
-                    continue
-
-                try:
-                    wp = parse_work_field(work_raw)
-                except Exception:
-                    continue
-
-                title_norm = _normalize_title(wp["title"])
-                w_key = (*a_key, title_norm)
-
-                if w_key not in work_map:
-                    work_map[w_key] = {
-                        "author_raw": author_raw,
-                        "last_name": ap["last_name"],
-                        "first_name": ap["first_name"],
-                        "birth_year": ap["birth"] or "",
-                        "death_year": ap["death"] or "",
-                        "work_title": wp["title"],
-                        "work_year": wp["year"] or "",
-                        "genres": Counter(),
-                        "record_count": 0,
-                    }
-                entry = work_map[w_key]
-                entry["record_count"] += 1
-                for g in genres_str.split(";"):
-                    g = g.strip()
-                    if g:
-                        entry["genres"][g] += 1
+            for record in chunk_results:
+                _add_record(record, author_map, work_map)
 
             processed += 1
             if processed % 200 == 0:
