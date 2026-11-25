@@ -29,8 +29,8 @@ python manage.py import_csv_data --dry-run
 # Seed Elo priors from log-scaled MLAIB citation counts (run after import_csv_data; then rebuild_ratings if items have played)
 python manage.py seed_mlaib_elo [--calibrate] [--dry-run]
 
-# Back-fill VIAF IDs from data/authors.csv into Author records
-python manage.py update_viaf_ids [--dry-run]
+# Back-fill VIAF IDs from data/authors.csv into Author records (--overwrite also corrects differing IDs)
+python manage.py update_viaf_ids [--overwrite] [--dry-run]
 
 # Batch LLM matchups via OpenRouter (requires OPENROUTER_API_KEY in .env) — the main pipeline
 python manage.py submit_llm_batch --mode both --count 50 [--models a/b,c/d] [--votes-per-pairing 2] [--dry-run] [--max-cost 2]
@@ -97,18 +97,19 @@ Search is client-side everywhere: `templates/search.html` fetches `../search-dat
 
 Scripts in `scripts/` operate on files in `data/` (gitignored):
 
-- `build_author_work_mapping.py` — processes XML records in `data/mlaib_data/` with multiprocessing; outputs `author_work_mapping.csv`, `author_presence.csv`, and the import-ready `authors.csv` and `works.csv`. Uses parsing helpers from `normalize_mlaib.py`. Independent of Django.
-- `lookup_viaf.py` — enriches `data/authors.csv` with VIAF IDs via the VIAF AutoSuggest API; resumable via `data/.viaf_cache.json`. Independent of Django.
-- `lookup_wikipedia.py` — **uses Django**: reads Authors with a `viaf_id` from the DB, fetches English Wikipedia URLs from VIAF justlinks, writes `Author.wikipedia_url`; resumable via `data/.wikipedia_cache.json` (`--limit`, `--dry-run`, `--force`).
+- `build_author_work_mapping.py` — processes XML records in `data/mlaib_data/` with multiprocessing; outputs `author_work_mapping.csv`, `author_presence.csv`, and the import-ready `authors.csv` and `works.csv`. `authors.csv` carries each author's MLAIB `heading` and `isni` (the `<co:isni>` right after the `<co:subjectAuthor>`; it occasionally holds `VIAFID:<id>` instead). Uses parsing helpers from `normalize_mlaib.py`. Independent of Django. Rerunning it can reorder tied rows and so renumber `author_id`s, which `data/validated_works.csv` references.
+- `lookup_viaf.py` — links `data/authors.csv` rows to VIAF clusters, keyed by `heading` (so namesakes get separate lookups): `MANUAL_VIAF_IDS`, then a VIAF ID or ISNI from the MLAIB, then AutoSuggest (heading parsing and matching rules ported from the MLAIB project's `viaf.py`). Fetches cluster records ten per request through VIAF's SRU search (`local.viafID any "…"`; SRU can't search by source ID) and writes gender, nationality, language, fields of activity, occupations and Wikidata ID into `authors.csv`. Then `scripts/wikidata.py` (SPARQL, 200 items per query; no quota) adds each cluster's Wikidata gender and English Wikipedia article: `gender` is VIAF's male/female, else Wikidata's (VIAF says "unknown" for e.g. Morrison and Wharton); `viaf_gender` and `wikidata_gender` keep both, and disagreements go to the review file. A cluster no Wikidata item links to (by VIAF's WKP source or P214) is usually a thin duplicate: the author is searched in Wikidata by name (accepted only if a birth or death year matches), and the match moves to the item's VIAF cluster if it fits and has more sources (method `wikidata`). `check_cluster` tests each cluster against its heading; date conflicts drop AutoSuggest matches, and an ISNI match that fails is retried through AutoSuggest (the MLAIB's ISNIs sometimes belong to a relative). Doubtful matches and gender disagreements go to `data/viaf_review.csv`. Caches: `data/.viaf_cache.json` (heading → match), `data/.viaf_records.json` (VIAF ID → metadata), `data/.wikidata_cache.json` (items, VIAF-ID and name-search results). `--seed` imports a `viaf.py` table; `--offline` makes no requests; `--limit 0` skips new ID lookups (records and Wikidata only). VIAF's quota is ~1,000 requests/day (`x-ratelimit-remaining-day` header); the script stops on a 429. Independent of Django.
+- `lookup_wikipedia.py` — **uses Django**, no network: copies `wikipedia_url` from `data/authors.csv` into `Author.wikipedia_url`, matching authors like `update_viaf_ids` (name, then birth year among namesakes); never clears a URL (`--dry-run`). `data/.wikipedia_cache.json` is from its old VIAF-fetching version and unused.
 
 Typical pipeline:
 
 ```bash
 python scripts/build_author_work_mapping.py   # → authors.csv, works.csv
-python scripts/lookup_viaf.py                 # optional: VIAF IDs in authors.csv
+python scripts/lookup_viaf.py                 # optional: VIAF IDs, metadata, Wikidata gender and Wikipedia URLs in authors.csv
 python manage.py import_csv_data
 python manage.py seed_mlaib_elo
-python scripts/lookup_wikipedia.py            # optional: needs viaf_id in DB
+python manage.py update_viaf_ids --overwrite  # optional: VIAF IDs into the DB
+python scripts/lookup_wikipedia.py            # optional: Wikipedia URLs from authors.csv into the DB
 python manage.py run_llm_elo --mode both --count 200
 python manage.py build_static
 ```

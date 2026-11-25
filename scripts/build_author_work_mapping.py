@@ -14,8 +14,11 @@ Outputs:
   data/author_work_mapping.csv  — one row per unique (author, work) pair,
                                   with genre and record-count information
   data/author_presence.csv      — all authors seen in American lit records,
-                                  with total record counts
-  data/authors.csv              — import-ready author list for import_csv_data
+                                  with total record counts and the ISNIs the
+                                  MLAIB gives for them
+  data/authors.csv              — import-ready author list for import_csv_data,
+                                  with each author's MLAIB heading and ISNI
+                                  (lookup_viaf.py keys its cache on the heading)
   data/works.csv                — import-ready work list for import_csv_data
 """
 
@@ -84,14 +87,39 @@ def _genres_from_work_group(wg_el) -> list[str]:
     return result
 
 
-def process_chunk(paths: list[str]) -> list[tuple[str, str | None, str]]:
+_ISNI_TOKEN = re.compile(r"VIAFID:\d+|[0-9X]{16}")
+
+
+def _isnis_after(bc_el, author_el) -> list[str]:
+    """Return the identifiers the MLAIB gives right after a <co:subjectAuthor>.
+
+    The <co:isni> element directly follows the heading it identifies, so it is
+    matched by position rather than with find(): a later author's ISNI must not
+    be attached to an earlier author without one. Its text varies
+    ("0000 0001 2100 0403", "ISNI-0000000121440329", two joined by ";") and
+    occasionally holds a VIAF ID instead ("VIAFID:41027358"). Returns 16-character
+    ISNIs and "VIAFID:<id>" tokens; anything else (a 15-digit typo) is dropped.
+    """
+    children = list(bc_el)
+    i = children.index(author_el)
+    if i + 1 < len(children) and children[i + 1].tag == _co("isni"):
+        return _ISNI_TOKEN.findall(re.sub(r"\s+", "", children[i + 1].text or "").upper())
+    return []
+
+
+def _join_isnis(isnis: Counter) -> str:
+    """Most frequent identifier first, ' | '-separated (a few headings carry several)."""
+    return " | ".join(i for i, _ in isnis.most_common())
+
+
+def process_chunk(paths: list[str]) -> list[tuple[str, list[str], str | None, str]]:
     """Parse a chunk of XML file paths.
 
-    Returns a list of (author_raw, work_raw_or_None, genres_str) tuples.
-    work_raw is None when an author appears in an American lit record
-    without any associated subject works.
+    Returns a list of (author_raw, isnis, work_raw_or_None, genres_str) tuples,
+    where isnis is the list from _isnis_after. work_raw is None when an author
+    appears in an American lit record without any associated subject works.
     """
-    results: list[tuple[str, str | None, str]] = []
+    results: list[tuple[str, list[str], str | None, str]] = []
     for path in paths:
         try:
             root = ET.parse(path).getroot()
@@ -116,6 +144,7 @@ def process_chunk(paths: list[str]) -> list[tuple[str, str | None, str]]:
             if author_el is None or not (author_el.text and author_el.text.strip()):
                 continue
             author_raw = author_el.text.strip()
+            isnis = _isnis_after(bc, author_el)
 
             found_works = False
             for wg in bc.findall(_co("workGroup")):
@@ -125,12 +154,12 @@ def process_chunk(paths: list[str]) -> list[tuple[str, str | None, str]]:
                     continue
                 for work_el in sw.findall(_co("work")):
                     if work_el.text and work_el.text.strip():
-                        results.append((author_raw, work_el.text.strip(), genres_str))
+                        results.append((author_raw, isnis, work_el.text.strip(), genres_str))
                         found_works = True
 
             if not found_works:
                 # Author present but no subject works listed in this record.
-                results.append((author_raw, None, ""))
+                results.append((author_raw, isnis, None, ""))
 
     return results
 
@@ -144,7 +173,7 @@ def _write_import_csvs(
     authors_path = data_dir / "authors.csv"
     author_csv_fields = [
         "author_id", "first_name", "last_name", "birth", "death",
-        "mlaib_record_count", "viaf_id",
+        "mlaib_record_count", "heading", "isni", "viaf_id",
     ]
     author_id_map: dict[tuple, int] = {}
     with authors_path.open("w", newline="", encoding="utf-8") as fh:
@@ -164,6 +193,8 @@ def _write_import_csvs(
                 "birth": entry["birth_year"],
                 "death": entry["death_year"],
                 "mlaib_record_count": entry["record_count"],
+                "heading": entry["author_raw"],
+                "isni": entry["isni"],
                 "viaf_id": "",
             })
     print(f"Wrote {authors_path} ({len(pres_sorted):,} authors)", flush=True)
@@ -233,6 +264,7 @@ def regenerate_from_csv(data_dir: Path) -> None:
                 "first_name": ap["first_name"],
                 "birth_year": ap["birth"] or "",
                 "death_year": ap["death"] or "",
+                "isni": row.get("isni") or "",
                 "record_count": int(row.get("record_count") or 0),
             }
     pres_sorted = sorted(
@@ -319,7 +351,7 @@ def main() -> None:
     processed = 0
     with Pool(n_workers) as pool:
         for chunk_results in pool.imap_unordered(process_chunk, chunks):
-            for author_raw, work_raw, genres_str in chunk_results:
+            for author_raw, isnis, work_raw, genres_str in chunk_results:
                 try:
                     ap = parse_author_field(author_raw)
                 except Exception:
@@ -335,9 +367,11 @@ def main() -> None:
                         "first_name": ap["first_name"],
                         "birth_year": ap["birth"] or "",
                         "death_year": ap["death"] or "",
+                        "isnis": Counter(),
                         "record_count": 0,
                     }
                 author_map[a_key]["record_count"] += 1
+                author_map[a_key]["isnis"].update(isnis)
 
                 if work_raw is None:
                     continue
@@ -428,8 +462,11 @@ def main() -> None:
         "first_name",
         "birth_year",
         "death_year",
+        "isni",
         "record_count",
     ]
+    for entry in author_map.values():
+        entry["isni"] = _join_isnis(entry.pop("isnis"))
     pres_sorted = sorted(
         author_map.values(), key=lambda e: (-e["record_count"], e["last_name"])
     )
@@ -444,6 +481,7 @@ def main() -> None:
                     "first_name": entry["first_name"],
                     "birth_year": entry["birth_year"],
                     "death_year": entry["death_year"],
+                    "isni": entry["isni"],
                     "record_count": entry["record_count"],
                 }
             )

@@ -144,18 +144,20 @@ Scripts in `scripts/` process the raw MLAIB bibliography data in `data/` (gitign
 
 | Script | Purpose |
 |--------|---------|
-| `build_author_work_mapping.py` | Parse MLAIB XML in `data/mlaib_data/` into `authors.csv` / `works.csv` (plus mapping/presence CSVs). Independent of Django. |
+| `build_author_work_mapping.py` | Parse MLAIB XML in `data/mlaib_data/` into `authors.csv` / `works.csv` (plus mapping/presence CSVs), with each author's MLAIB heading and ISNI. Independent of Django. |
 | `normalize_mlaib.py` | Parsing/normalization helpers used by the script above; also runnable on its own. |
-| `lookup_viaf.py` | Add VIAF IDs to `data/authors.csv` via the VIAF AutoSuggest API (resumable cache). Independent of Django. |
-| `lookup_wikipedia.py` | Uses Django: fill `Author.wikipedia_url` from VIAF links for authors with a `viaf_id`. |
+| `lookup_viaf.py` | Link `data/authors.csv` to VIAF clusters (by MLAIB ISNI, then AutoSuggest) and add their metadata: gender, nationality, language, fields of activity, occupations, plus the Wikidata ID, Wikidata gender (used where VIAF has none) and English Wikipedia URL. Checks each cluster against the heading; doubtful matches and gender disagreements go to `data/viaf_review.csv`. Resumable caches; stops at VIAF's ~1,000-requests-a-day quota. Independent of Django. |
+| `wikidata.py` | Wikidata SPARQL and search helpers used by `lookup_viaf.py`. |
+| `lookup_wikipedia.py` | Uses Django: copy `wikipedia_url` from `data/authors.csv` into `Author.wikipedia_url` (no network). |
 
 Typical pipeline:
 
 ```bash
 python scripts/build_author_work_mapping.py
-python scripts/lookup_viaf.py                 # optional
+python scripts/lookup_viaf.py                 # optional (--min-count 0 for every author, over several days)
 python manage.py import_csv_data
 python manage.py seed_mlaib_elo
+python manage.py update_viaf_ids --overwrite  # optional
 python scripts/lookup_wikipedia.py            # optional
 python manage.py run_llm_elo --mode both --count 200
 python manage.py build_static

@@ -406,3 +406,77 @@ class ExcludeOverrepresentedFlagTests(TestCase):
         output = _run_llm_elo(exclude_overrepresented=True, count=3)
         self.assertNotIn("Author A", output)
         self.assertIn("Author B", output)
+
+
+# ── update_viaf_ids management command tests ─────────────────────────────────
+
+class UpdateViafIdsTests(TestCase):
+    """Namesakes in authors.csv carry different VIAF IDs; each DB author gets its own."""
+
+    CSV = (
+        "author_id,first_name,last_name,birth,death,mlaib_record_count,viaf_id\n"
+        "1,William,Bradford,1590,1657,300,111\n"
+        "2,William,Bradford,1663,1752,2,222\n"
+        "3,Mark,Twain,1835,1910,900,333\n"
+        "4,Dorothy,Allison,1949,,104,\n"
+    )
+
+    def setUp(self):
+        self.bradford = Author.objects.create(name="William Bradford", birth_year=1590)
+        self.twain = Author.objects.create(name="Mark Twain", birth_year=1835, viaf_id="999")
+        self.allison = Author.objects.create(name="Dorothy Allison", birth_year=1949, viaf_id="444")
+        self.tmp = tempfile.TemporaryDirectory()
+        Path(self.tmp.name, "authors.csv").write_text(self.CSV, encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, *args):
+        out = StringIO()
+        with patch("core.management.commands.update_viaf_ids._DATA_DIR", Path(self.tmp.name)):
+            call_command("update_viaf_ids", *args, stdout=out)
+        for a in (self.bradford, self.twain, self.allison):
+            a.refresh_from_db()
+        return out.getvalue()
+
+    def test_fills_blank_ids_by_name_and_birth_year(self):
+        self._run()
+        self.assertEqual(self.bradford.viaf_id, "111")  # not his namesake's 222
+        self.assertEqual(self.twain.viaf_id, "999")  # differing IDs need --overwrite
+
+    def test_overwrite_replaces_differing_ids_but_never_clears(self):
+        output = self._run("--overwrite")
+        self.assertEqual(self.twain.viaf_id, "333")
+        self.assertEqual(self.allison.viaf_id, "444")
+        self.assertIn("Mark Twain: 999 → 333", output)
+
+    def test_dry_run_writes_nothing(self):
+        self._run("--overwrite", "--dry-run")
+        self.assertEqual((self.bradford.viaf_id, self.twain.viaf_id), ("", "999"))
+
+
+class LookupWikipediaTests(TestCase):
+    """scripts/lookup_wikipedia.py copies URLs from authors.csv, one per namesake, never clearing one."""
+
+    def test_copies_urls_by_name_and_birth_year(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import lookup_wikipedia
+
+        bradford = Author.objects.create(name="William Bradford", birth_year=1590)
+        kept = Author.objects.create(name="Mark Twain", birth_year=1835, wikipedia_url="https://en.wikipedia.org/wiki/Mark_Twain")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "authors.csv")
+            path.write_text(
+                "first_name,last_name,birth,mlaib_record_count,wikipedia_url\n"
+                "William,Bradford,1590,300,https://en.wikipedia.org/wiki/William_Bradford_(governor)\n"
+                "William,Bradford,1663,2,https://en.wikipedia.org/wiki/William_Bradford_(printer)\n"
+                "Mark,Twain,1835,900,\n",
+                encoding="utf-8",
+            )
+            with patch.object(lookup_wikipedia, "AUTHORS_CSV", path), patch("sys.stdout", StringIO()):
+                self.assertEqual(lookup_wikipedia.main([]), 0)
+        bradford.refresh_from_db()
+        kept.refresh_from_db()
+        self.assertEqual(bradford.wikipedia_url, "https://en.wikipedia.org/wiki/William_Bradford_(governor)")
+        self.assertEqual(kept.wikipedia_url, "https://en.wikipedia.org/wiki/Mark_Twain")
