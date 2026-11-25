@@ -73,8 +73,11 @@ OCCUPATION_FORMS = {
 
 def genre_class(tag: str) -> str:
     """Form class of one MLAIB genre tag (see FORM_CLASSES), or "other" (e.g. "translation")."""
-    if _is_graphic(tag):
-        return "media"
+    return "media" if _is_graphic(tag) else _head_class(tag)
+
+
+def _head_class(tag: str) -> str:
+    """genre_class by the tag's head noun alone, so comics tags get their form: "graphic memoir" is prose."""
     tag = re.sub(r"<[^>]+>", "", tag).strip().lower()
     words = tag.split()
     if not words:
@@ -107,8 +110,9 @@ def work_form(genres: str) -> dict:
     nonfiction prose are "prose", screen, libretto and song are "other"; "" if no tag names a form),
     mode ("fiction" or "nonfiction" for prose, else ""), short (prose fiction whose deciding tag
     is a story, tale, fable or sketch rather than a novel; NaN outside prose fiction), life (nonfiction
-    with any autobiography, memoir, slave narrative, diary or letters tag: Fun Home is "prose; graphic
-    memoir", Walden "prose; autobiographical prose; essay"; NaN outside nonfiction),
+    with any nonfiction autobiography, memoir, slave narrative, diary or letters tag, comics ones
+    included: Are You My Mother? is "prose; graphic memoir", Walden "prose; autobiographical prose;
+    essay", but an "autobiographical novel" tag doesn't count; NaN outside nonfiction),
     graphic (any comics tag: Maus is prose fiction and Fun Home nonfiction, both graphic) and
     popular (any popular-genre tag, see POPULAR_GENRES).
     """
@@ -121,7 +125,7 @@ def work_form(genres: str) -> dict:
         "group": _GROUP.get(cls, ""),
         "mode": mode,
         "short": float(bool(_SHORT.search(clean)) and "novel" not in clean) if mode == "fiction" else np.nan,
-        "life": float(any(_LIFE.search(t.lower()) for t in tags if genre_class(t) == "prose"))
+        "life": float(any(_LIFE.search(t.lower()) for t in tags if _head_class(t) == "prose"))
         if mode == "nonfiction" else np.nan,
         "graphic": int(any(_is_graphic(t) for t in tags)),
         "popular": int(bool(POPULAR_GENRES.search(genres.lower()))),
