@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,106 @@ FIRST_YEAR = 1926   # earliest MLAIB year directory; "0000" and "1000" hold unda
 GENRE_FIELDS = "science fiction|fantasy|detective|mystery|speculative|horror|romance|thriller|western|comic"
 LITERARY_OCCUPATIONS = ("author|novelist|poet|dramatist|playwright|writer|essayist|screenwriter|short story|"
                         "critic|lyricist|journalist|editor|translator|biographer|humorist")
+
+
+# Form classes for MLAIB genre tags ("science fiction novel", "philosophical prose", "prose poem"),
+# assigned by the tag's last word. "prose" is MLAIB's term for nonfiction prose; "media" is screen,
+# comics and song.
+FORM_CLASSES = ["fiction", "poetry", "drama", "prose", "media"]
+_HEAD_NOUNS = {
+    "fiction": "novel novels story stories fiction novella novellas romance bildungsroman tale tales fable fables "
+               "cyberpunk metanovel thriller western",
+    "poetry": "poetry poem poems sonnet sonnets elegy haiku verse ode odes ballad hymn hymns lyric epic villanelle "
+              "epigram epigrams sestina ghazal limerick",
+    "drama": "drama dramas play plays theater theatre tragedy comedy melodrama monodrama masque pageant monologue "
+             "farce vaudeville",
+    "prose": "prose essay essays autobiography autobiographies memoir memoirs letters letter diary diaries notebooks "
+             "notebook journal journals criticism review reviews biography biographies speeches speech sermons sermon "
+             "lecture lectures oration narrative narratives literature historiography journalism periodicals "
+             "newspapers magazines pamphlet pamphlets nonfiction reportage reporting treatise manifesto interview "
+             "interviews history",
+    "media": "film films screenplay screenplays television song songs lyrics music composition painting paintings "
+             "illustration illustrations photography photographs cartoons cartoon strip comics opera libretto art "
+             "sculpture video games",
+}
+_HEAD_NOUNS = {word: c for c, words in _HEAD_NOUNS.items() for word in words.split()}
+_FALLBACK = [("poetry", r"poe|georgic"), ("drama", r"drama|comedy|theater|theatre"),
+             ("fiction", r"novel|fiction|roman|thriller"),
+             ("prose", r"sketch|editorial|book|article|eulogy|aphorism|jeremiad|tract|advice|guide|column")]
+POPULAR_GENRES = re.compile(r"science fiction|fantasy|detective|mystery|horror|crime|thriller|spy|romance novel|"
+                            r"popular|western|dime novel|pulp|hard-boiled|cyberpunk")
+# Work.form -> class; "life" (autobiography) is kept apart from other nonfiction prose.
+WORK_FORMS = {"novel": "fiction", "short story": "fiction", "fiction": "fiction", "poetry": "poetry",
+              "drama": "drama", "prose": "prose", "criticism": "prose", "biography": "prose",
+              "autobiography": "life", "film": "media"}
+# Form-specific occupations (VIAF occupations and fields of activity, Wikidata P106), lowercased.
+OCCUPATION_FORMS = {
+    "fiction": r"novelist|short story|fiction writer|\bfiction\b|\bnovels\b",
+    "poetry": r"poet",
+    "drama": r"playwright|dramatist|\bdrama\b|playwriting",
+    "nonfiction": r"essayist|autobiograph|memoirist|diarist|biographer|non-?fiction|\bessays\b",
+    "screen": r"screenwriter|screenplays|motion picture plays|television authorship|lyricist|songwriter|comics|"
+              r"cartoonist",
+}
+
+
+def genre_class(tag: str) -> str:
+    """Form class of one MLAIB genre tag (see FORM_CLASSES), or "other" (e.g. "translation")."""
+    tag = re.sub(r"<[^>]+>", "", tag).strip().lower()
+    if tag.startswith("graphic ") or tag in ("comic strip", "comic book", "comic books", "comics", "manga"):
+        return "media"
+    words = tag.split()
+    if not words:
+        return "other"
+    if words[-1] == "cycle" and len(words) > 1:
+        return {"poetic": "poetry", "song": "media"}.get(words[0], "fiction")
+    if words[-1] in _HEAD_NOUNS:
+        return _HEAD_NOUNS[words[-1]]
+    return next((c for c, pat in _FALLBACK if re.search(pat, tag)), "other")
+
+
+def form_profile(a: pd.DataFrame) -> pd.DataFrame:
+    """Each author's MLAIB scholarship by form, indexed like ``a``.
+
+    A record is split equally among the form classes its genre tags name (a record tagged
+    "poetry; prose" counts half to each), so an author who wrote in several forms, like Emerson,
+    gets shares rather than one label. Columns: s_<class> (share of genre-tagged records),
+    s_popular (share with a popular-genre tag such as science fiction or detective), tagged,
+    tag_rate (tagged / all records), primary (the class with a share of at least 60%, else
+    "mixed") and mix (1 minus the largest share).
+    """
+    g = pd.read_csv(OUT / "mlaib_author_genres.csv", keep_default_na=False)
+    rows = []
+    for heading, tags, n in g[g.heading.isin(a.heading)].itertuples(index=False):
+        classes = {genre_class(t) for t in tags.split(";") if t} - {"other"}
+        row = {"heading": heading, "records": n, "tagged": n if classes else 0,
+               "popular": n if POPULAR_GENRES.search(tags) else 0}
+        row.update({c: n / len(classes) for c in classes})
+        rows.append(row)
+    p = pd.DataFrame(rows).fillna(0).groupby("heading").sum()
+    out = pd.DataFrame(index=p.index)
+    for c in FORM_CLASSES + ["popular"]:
+        out[f"s_{c}"] = p[c] / p.tagged.replace(0, np.nan)
+    out["tagged"] = p.tagged
+    out["tag_rate"] = p.tagged / p.records
+    shares = out[[f"s_{c}" for c in FORM_CLASSES]]
+    out["primary"] = np.where(shares.max(axis=1) >= 0.6, shares.idxmax(axis=1).str[2:], "mixed")
+    out["mix"] = 1 - shares.max(axis=1)
+    return out.reindex(a.heading).set_axis(a.index)
+
+
+def occupations(a: pd.DataFrame) -> pd.DataFrame:
+    """Form-specific occupation flags (viaf_<form>, wd_<form>, any_<form>) and the lowercased
+    Wikidata occupations (``wd``), indexed like ``a``."""
+    o = pd.read_csv(OUT / "wikidata_occupations.csv")
+    out = pd.DataFrame(index=a.index)
+    out["wd"] = a.heading.map(o.groupby("heading").occupation.agg(lambda s: "; ".join(s.str.lower()))).fillna("")
+    viaf = (a.occupations.fillna("") + "; " + a.fields.fillna("")).str.lower()
+    for form, pat in OCCUPATION_FORMS.items():
+        out[f"viaf_{form}"] = viaf.str.contains(pat).astype(int)
+        out[f"wd_{form}"] = out.wd.str.contains(pat).astype(int)
+        out[f"any_{form}"] = out[f"viaf_{form}"] | out[f"wd_{form}"]
+    return out
 
 
 def R(scope: str) -> str:

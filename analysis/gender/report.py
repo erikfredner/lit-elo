@@ -8,6 +8,7 @@ Prints the tables behind each finding, in the order of the write-up:
   judges       4. differences between judges, and between Jev's prompts
   interaction  5. birth year x gender
   adjacent     6. genre fiction, non-literary figures, poets, living authors, biggest movers
+  form         7. literary form: form signals, authors' form mix, prompts, works within one author
 
 Ratings are the zero-prior Bradley–Terry fits from build_dataset.py, in Elo
 points (the pooled ratings have an SD of about 520; +100 Elo is a 64%
@@ -33,8 +34,8 @@ from scipy.stats import chi2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from analysis.gender.common import (  # noqa: E402
-    PROMPTS, SCOPES, R, author_year_matrix, best_alpha, era_sum, fmt, head, load, ols, resid,
-    weighted_log, work_year_matrix, year_totals,
+    FORM_CLASSES, OCCUPATION_FORMS, PROMPTS, SCOPES, WORK_FORMS, R, author_year_matrix, best_alpha, era_sum, fmt,
+    form_profile, head, load, occupations, ols, resid, weighted_log, work_year_matrix, year_totals,
 )
 
 warnings.filterwarnings("ignore")
@@ -344,8 +345,130 @@ def adjacent(a, w):
                                           x.head(10)[["title", "author", "res"]].values))
 
 
+def _terms(r, terms: list[str], width: int = 5) -> str:
+    return "  ".join(f"{t.split('T.')[-1].rstrip(']')[:width]:>{width}s} {r.params[t]:+5.0f} ({r.pvalues[t]:.2g})"
+                     for t in terms)
+
+
+def form(a, w):
+    head("7. Literary form: poetry, drama, fiction, nonfiction prose, screen; popular genres")
+    a = a.join(form_profile(a)).join(occupations(a))
+    d = a.dropna(subset=["birth"])
+    ctrl = "bs(ln, df=5) + bs(birth, df=4) + fem"
+    shares = "s_poetry + s_drama + s_prose + s_media + s_popular"
+    share_terms = ["s_poetry", "s_drama", "s_prose", "s_media", "s_popular"]
+
+    print(f"Form signals per author (n={len(a)}):")
+    viaf_any = a.occupations.notna() | a.fields.notna()
+    rows = [("VIAF occupations", a.occupations.notna().mean(), None),
+            ("VIAF occupations or fields of activity", viaf_any.mean(),
+             a[[f"viaf_{f}" for f in OCCUPATION_FORMS]].sum(axis=1)),
+            ("Wikidata occupations (P106)", (a.wd != "").mean(), a[[f"wd_{f}" for f in OCCUPATION_FORMS]].sum(axis=1)),
+            ("VIAF or Wikidata", (viaf_any | (a.wd != "")).mean(), a[[f"any_{f}" for f in OCCUPATION_FORMS]].sum(axis=1))]
+    print(f"  {'source':42s} {'any':>5s} {'form-specific':>14s} {'2+ forms':>9s}")
+    for name, any_, nforms in rows:
+        tail = f"{(nforms >= 1).mean():14.0%} {(nforms >= 2).mean():9.0%}" if nforms is not None else ""
+        print(f"  {name:42s} {any_:5.0%} {tail}")
+    nforms = (a[[f"s_{c}" for c in FORM_CLASSES]] >= 0.15).sum(axis=1)
+    print(f"  {'MLAIB genre tags (>=10 tagged records)':42s} {(a.tagged >= 10).mean():5.0%} {1:14.0%} "
+          f"{(nforms >= 2).mean():9.0%}   (2+ = two classes at >=15%; median {a.tag_rate.median():.0%} of an "
+          f"author's records tagged, median {a.tagged.median():.0f} tagged records)")
+    print("  'Form-specific' = an occupation naming a form (novelist, poet, playwright, essayist, autobiographer, "
+          "screenwriter...); 'writer' and 'author' are not.")
+    print("\n  MLAIB primary form (>=60% of tagged records) vs occupations naming that form (VIAF or Wikidata):")
+    occ_for = {"fiction": "any_fiction", "poetry": "any_poetry", "drama": "any_drama", "prose": "any_nonfiction"}
+    for p, col in occ_for.items():
+        x = a[a.primary == p]
+        print(f"    {p:8s} n={len(x):3d}  {x[col].mean():4.0%} have a {col[4:]} occupation;  "
+              f"also: " + ", ".join(f"{f} {x[f'any_{f}'].mean():.0%}" for f in OCCUPATION_FORMS if f'any_{f}' != col))
+    print(f"    mixed    n={(a.primary == 'mixed').sum():3d}   (e.g. "
+          + "; ".join(f"{r['name']} " + "/".join(f"{c[:4]} {r['s_' + c]:.0%}" for c in FORM_CLASSES
+                                                  if r["s_" + c] >= 0.15)
+                      for _, r in a[a.primary == "mixed"].sort_values("count", ascending=False).head(4).iterrows())
+          + ")")
+    print("    Emerson: " + ", ".join(f"{c} {v:.0%}" for c in FORM_CLASSES
+                                     if (v := a.loc[a.name == "Ralph Waldo Emerson", f"s_{c}"].iloc[0]) >= 0.005))
+
+    print("\nAuthors: form shares against MLAIB (" + ctrl + " + shares). Coefficient = an author whose")
+    print("scholarship is all in that form, against one whose scholarship is all fiction; s_popular = all popular-genre:")
+    for s in SCOPES + PROMPTS[1:]:
+        r = ols(f"{R(s)} ~ {ctrl} + {shares}", d)
+        print(f"  {s:28s} {_terms(r, share_terms)}")
+    mixes = {s: ols(f"{R(s)} ~ {ctrl} + {shares} + mix", d) for s in SCOPES}
+    print("  Versatility (mix = 1 - largest share), added to the model above:   "
+          + "   ".join(f"{s} {r.params['mix']:+.0f} (p={r.pvalues['mix']:.2g})" for s, r in mixes.items()))
+    print("  Primary-form counts: " + ", ".join(f"{k} {v}" for k, v in d.primary.value_counts().items()))
+
+    print("\nPaired differences (rating of x minus rating of y, regressed on the same terms; no MLAIB baseline needed):")
+    pairs = [("jev@plain", "jev"), ("jev@literary-canon", "jev"), ("jev@american-literary-canon", "jev"),
+             ("jev@professor-retest", "jev"), ("deepseek", "haiku"), ("deepseek", "luna"), ("haiku", "luna"),
+             ("jev", "luna")]
+    for x, y in pairs:
+        r = ols(f"dd ~ {ctrl} + {shares}", d.assign(dd=d[f"r_{x}"] - d[f"r_{y}"]))
+        print(f"  {x + ' - ' + y:36s} {_terms(r, ['s_poetry', 's_drama', 's_prose', 's_popular'])}")
+
+    prose = d[d.s_prose >= 0.5].copy()
+    prose["phil"] = prose.wd.str.contains(r"philosopher|theologian|religious leader|christian minister|clergy|"
+                                          r"preacher|pastor").astype(int)
+    prose["polit"] = prose.wd.str.contains(r"politician|statesperson|lawyer|jurist|diplomat").astype(int)
+    prose["life"] = prose.any_nonfiction
+    print(f"\nAuthors whose scholarship is mostly nonfiction prose (s_prose >= .5, n={len(prose)}): philosophers/"
+          f"theologians n={prose.phil.sum()}, politicians/lawyers n={prose.polit.sum()}, essayists/autobiographers "
+          f"n={prose.life.sum()}, also novelist/poet/playwright n={(prose.any_fiction | prose.any_poetry | prose.any_drama).sum()}")
+    for s in SCOPES:
+        r = ols(f"{R(s)} ~ {ctrl} + s_prose + phil + polit + life + any_fiction + any_poetry", prose)
+        print(f"  {s:9s} {_terms(r, ['phil', 'polit', 'life', 'any_fiction', 'any_poetry'])}")
+    prose["res"] = resid(d, "all", "bs(ln, df=5) + bs(birth, df=4)").loc[prose.index]
+    x = prose.sort_values("res")
+    print("  up:   " + "; ".join(f"{n} {v:+.0f}" for n, v in x.tail(14)[["name", "res"]].values[::-1]))
+    print("  down: " + "; ".join(f"{n} {v:+.0f}" for n, v in x.head(14)[["name", "res"]].values))
+
+    w = w.assign(wc=w.form.map(WORK_FORMS))
+    print("\nWorks by form (Work.form, from the work's MLAIB genre tags): "
+          + ", ".join(f"{k} {v}" for k, v in w.wc.value_counts().items())
+          + ". The 8 screen works are 7 Woody Allen films and House of Games, so they are left out below.")
+    wd = w[w.wc.isin(["fiction", "poetry", "drama", "prose", "life"])].dropna(subset=["pub", "birth"])
+    T = "C(wc, Treatment('fiction'))"
+    terms = lambda r: [t for t in r.params.index if t.startswith("C(wc")]  # noqa: E731
+    print("  Between authors (work MLAIB + author MLAIB + publication + birth + fem + form; clustered by author):")
+    for s in SCOPES:
+        r = ols(f"{R(s)} ~ bs(ln, df=4) + aln + bs(pub, df=3) + bs(birth, df=3) + fem + {T}", wd, cluster="author_id")
+        print(f"    {s:26s} {_terms(r, terms(r))}")
+    kinds = wd.groupby("author_id").wc.nunique()
+    within = wd[wd.author_id.isin(kinds[kinds >= 2].index)]
+    print(f"  Within authors (author fixed effects): {within.author_id.nunique()} authors with works in 2+ forms, "
+          f"{len(within)} works (" + ", ".join(f"{k} {v}" for k, v in within.wc.value_counts().items()) + ")")
+    r = ols(f"ln ~ pc + {T} + C(author_id)", within, cluster="author_id")
+    print(f"    {'MLAIB itself (log count)':26s} " + "  ".join(
+        f"{t.split('T.')[-1].rstrip(']')[:5]:>5s} {r.params[t]:+.2f} ({r.pvalues[t]:.2g})" for t in terms(r)))
+    for label, rhs in [("LLM, raw", f"pc + {T} + C(author_id)"),
+                       ("LLM against work MLAIB", f"bs(ln, df=4) + pc + {T} + C(author_id)")]:
+        print(f"    {label}:")
+        for s in SCOPES + (PROMPTS[1:] if "against" in label else []):
+            r = ols(f"{R(s)} ~ {rhs}", within, cluster="author_id")
+            print(f"      {s:26s} {_terms(r, terms(r))}")
+    within = within.assign(res=ols(f"{R('all')} ~ bs(ln, df=4) + pc + C(author_id)", within).resid)
+    for name in ["James Baldwin", "Richard Wright", "Mark Twain", "Ernest Hemingway", "Walt Whitman", "Frederick Douglass"]:
+        x = within[within.author == name].sort_values("res", ascending=False)
+        print(f"    {name}: " + "; ".join(f"{t[:30]} [{c}] {v:+.0f}" for t, c, v in x[["title", "wc", "res"]].values))
+
+    print("\nForm and gender:")
+    print("  Authors' mean form shares: " + "; ".join(
+        f"{g} " + ", ".join(f"{c} {d.loc[d.gender == g, 's_' + c].mean():.0%}" for c in FORM_CLASSES + ['popular'])
+        for g in ["female", "male"]))
+    print("  Works by form: " + "; ".join(
+        f"{g} " + ", ".join(f"{k} {v:.0%}" for k, v in w[w.gender == g].wc.value_counts(normalize=True).items())
+        for g in ["female", "male"]))
+    for s in SCOPES:
+        r0, r1 = ols(f"{R(s)} ~ {ctrl}", d), ols(f"{R(s)} ~ {ctrl} + {shares}", d)
+        r2 = ols(f"{R(s)} ~ bs(ln, df=4) + aln + pc + fem", wd, cluster="author_id")
+        r3 = ols(f"{R(s)} ~ bs(ln, df=4) + aln + pc + fem + {T}", wd, cluster="author_id")
+        print(f"  {s:9s} women authors {r0.params.fem:+4.0f} -> {r1.params.fem:+4.0f} with form shares;   "
+              f"works by women {r2.params.fem:+4.0f} -> {r3.params.fem:+4.0f} with work form")
+
+
 SECTIONS = {"works": works, "birth": birth, "eras": eras, "judges": judges,
-            "interaction": interaction, "adjacent": adjacent}
+            "interaction": interaction, "adjacent": adjacent, "form": form}
 
 
 def main() -> None:
