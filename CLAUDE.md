@@ -10,6 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 uv sync                      # install deps (Python 3.13+, uv-managed via pyproject.toml)
+uv sync --group analysis     # also pandas/statsmodels for analysis/ scripts
 python manage.py runserver   # dev server
 
 # Tests (pytest + pytest-django, configured in pyproject.toml; all tests live in tests/)
@@ -113,3 +114,7 @@ python scripts/lookup_wikipedia.py            # optional: Wikipedia URLs from au
 python manage.py run_llm_elo --mode both --count 200
 python manage.py build_static
 ```
+
+## Analyses
+
+`analysis/gender/` holds read-only research scripts that compare LLM and MLAIB rankings by author gender and birth year (see its README). They need the `analysis` dependency group (pandas, statsmodels; `uv run --group analysis …`) and write to gitignored `data/analysis/gender/`. `build_dataset.py` uses Django and refits every scope with `core.bt.fit(..., prior=None)`, so the MLAIB prior doesn't hide disagreements with MLAIB. `mlaib_year_counts.py` rescans `data/mlaib_data/<year>/` with the helpers from `scripts/build_author_work_mapping.py` to count records per author and per work by year. `report.py` prints the tables for each finding. The DB has no gender field: it comes from `data/authors.csv`, joined on VIAF ID.

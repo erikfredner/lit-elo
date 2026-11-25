@@ -1,0 +1,21 @@
+# Gender and birth year in LLM vs MLAIB rankings
+
+These scripts compare how the LLM judges and MLAIB citation counts rank authors and works, by author gender (VIAF, with Wikidata filling VIAF's unknowns) and birth year. They only read the DB. Outputs go to `data/analysis/gender/`, which is gitignored.
+
+```bash
+uv run python analysis/gender/mlaib_year_counts.py                    # MLAIB records per author/work per year (~20 s)
+uv run --group analysis python analysis/gender/build_dataset.py       # zero-prior fits per judge/prompt + metadata
+uv run --group analysis python analysis/gender/report.py              # every table; or name sections:
+uv run --group analysis python analysis/gender/report.py works eras   # works birth eras judges interaction adjacent
+```
+
+Rerun `build_dataset.py` after new matchups are collected. Rerun `mlaib_year_counts.py` only when `data/mlaib_data/` changes.
+
+Notes:
+
+- **Ratings are refit with no prior.** The published fit has an MLAIB prior, which pulls ratings toward MLAIB and would hide the disagreements being measured.
+- **"Against MLAIB" means a regression coefficient:** the gender (or birth) term in an OLS of a judge's rating on log MLAIB count (a spline) plus covariates.
+- **MLAIB volume grew about 50×** between the 1930s and the 2000s, so raw counts favor authors studied recently. `report.py` also uses counts in which each year's records are weighted by `total_year^-alpha`: alpha 0 is the raw count, and alpha 1 counts every year's scholarship equally.
+- **Work-level MLAIB counts start around 1980,** because MLAIB lists subject works almost only from then on. Work comparisons are therefore against recent scholarship.
+- **Gender here is binary.** None of the 811 ranked authors is non-binary or trans, and there is no race or ethnicity metadata.
+- **The sample is MLAIB's top 5% by count,** so the results describe disagreement within that tier.

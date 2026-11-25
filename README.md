@@ -174,6 +174,7 @@ prompts/           LLM system prompt used by submit_llm_batch / run_llm_elo / te
 writing/           drafts of the About page text (about.md, pandoc-style about.html); the live copy is templates/about.html
 fixtures/          small sample data for loaddata
 scripts/           offline MLAIB data-pipeline scripts
+analysis/          read-only research analyses of the rankings (gender/: gender and birth year vs MLAIB)
 tests/             all tests (pytest + pytest-django)
 _site/             gitignored build output; published to the gh-pages branch with ghp-import
 data/              gitignored raw/intermediate data (MLAIB XML, CSVs, lookup caches)
