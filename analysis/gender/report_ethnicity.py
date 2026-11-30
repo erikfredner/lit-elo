@@ -78,8 +78,8 @@ def joint_p(r, pred) -> float:
 
 
 def played(df: pd.DataFrame, scope: str) -> pd.DataFrame:
-    """Items with games in ``scope``. The university-course run left out the 75 authors (122 works) with the
-    most MLAIB records, and an unplayed item's zero-prior rating is 1200, the bottom of the ladder."""
+    """Items with games in ``scope``: an unplayed item's zero-prior rating is 1200, mid-ladder rather than
+    missing. (The university-course run once left out the 75 most-studied authors; it now covers every item.)"""
     return df[df[f"g_{scope}"] > 0]
 
 
@@ -261,8 +261,8 @@ def authors(a, w):
               f"Jewish {co(r1, 'jew')}")
 
     print("\nPrompts (" + CTRL + " + group), on the authors each prompt's run played. university-course is a")
-    print("newer experiment on all four judges that left out the 75 authors with the most MLAIB records, so its")
-    print("rows are followed by the same judge's default prompt on the same authors:")
+    print("newer experiment on all four judges, so its rows are followed by the same judge's default prompt on")
+    print("the same authors:")
     for s in prompt_scopes(d):
         x = played(d, s)
         rows = [s] + ([s.split("@")[0]] if s.endswith("university-course") else [])
