@@ -22,12 +22,23 @@ Usage:
         --replay-model anthropic/claude-haiku-5.5 --sync   # a decision model (sync only)
     python manage.py submit_llm_batch --mode both --models typesafe/jev-1.14 --prompt plain \
         --replay-model anthropic/claude-haiku-5.5 --sync   # prompt experiment: prompts/plain.md
+    python manage.py submit_llm_batch --mode both --count 500 --prompt choose-one --neutral-schema \
+        --pair-by random --seed 1 --sync   # no criterion: "Choose one.", answer field "choice"
+    python manage.py submit_llm_batch --mode authors --games-per-item 8 --prompt choose-one --neutral-schema \
+        --ignore-history --seed 1 --sync   # one arm of a prompt experiment: rerun per prompt for the same pairs
+    python manage.py submit_llm_batch --mode authors --games-per-item 8 --skip-pairs 500 --prompt choose-one \
+        --neutral-schema --ignore-history --seed 1 --sync   # extend an earlier --count 500 run of that draw
 
 Every batch and matchup records its ``SystemPrompt`` (``--prompt NAME`` reads
 ``prompts/NAME.md``; default: the default prompt). Under a non-default prompt
 the results stay off the published ladders and are rated only in the scope
 ``model:<slug>@<prompt>``; with --replay-model, the source batches are the
 default-prompt ones and resuming counts only runs under this prompt.
+
+The answer field's name reaches the model, so by default every request names
+the criterion ("more_canonical"). ``--neutral-schema`` names it "choice" instead,
+for prompts that must not mention canonicity; a prompt's runs all use one schema
+(``request_options["answer_schema"]``).
 
 Decision models (output modality "decisions") have no chat endpoint: each vote
 is one ``choice`` question on OpenRouter's Decisions API (see
@@ -93,12 +104,30 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--pair-by",
-            choices=["fit", "elo"],
+            choices=["fit", "elo", "random"],
             default="fit",
             help="Ratings that choose each item's opponent by proximity: 'fit' (default) the pooled Bradley–Terry "
-            "fit of all matchups, whose MLAIB prior places items with no games; 'elo' the live aggregate Elo ladder.",
+            "fit of all matchups, whose MLAIB prior places items with no games; 'elo' the live aggregate Elo ladder. "
+            "'random' draws distinct pairs uniformly instead (no proximity), so pairs span the whole ladder.",
         )
         parser.add_argument("--seed", type=int, default=None)
+        parser.add_argument(
+            "--ignore-history",
+            action="store_true",
+            help="Draw pairings as if no matchups existed, for the arms of a prompt experiment. Every item "
+            "starts this run at zero games, so each gets about --games-per-item games however many the "
+            "published ladder gave it, and the same --seed, --mode and pooled fit draw the same pairs under "
+            "any prompt (a --count N draw is the first N pairs of a larger one). Proximity still uses --pair-by.",
+        )
+        parser.add_argument(
+            "--skip-pairs",
+            type=int,
+            default=0,
+            help="Extend an earlier run: draw as usual, then drop the first N pairings, which must be exactly the "
+            "pairs this prompt's earlier runs with the same --seed, --pair-by and --ignore-history drew for each "
+            "model (else an error). E.g. --count 500 now, then --games-per-item 8 --skip-pairs 500 later. "
+            "Needs --seed and one --mode.",
+        )
         parser.add_argument(
             "--separate-pairings",
             action="store_true",
@@ -136,6 +165,13 @@ class Command(BaseCommand):
             "of the same wording, kept off the published ladders like any experiment.",
         )
         parser.add_argument(
+            "--neutral-schema",
+            action="store_true",
+            help="Name the answer field 'choice' instead of 'more_canonical' (the chat models' JSON schema and the "
+            "decision models' question key), so no part of the request mentions canonicity. All of a prompt's "
+            "runs must use the same schema.",
+        )
+        parser.add_argument(
             "--sync",
             action="store_true",
             help="Send non-batch requests (standard price, ~2x batch) and apply results immediately.",
@@ -171,6 +207,18 @@ class Command(BaseCommand):
         if votes < 1:
             raise CommandError("--votes-per-pairing must be >= 1")
         rng = random.Random(opts["seed"])
+        skip = opts["skip_pairs"]
+        if skip < 0:
+            raise CommandError("--skip-pairs must be >= 0")
+        if skip:
+            if opts["seed"] is None:
+                raise CommandError("--skip-pairs needs --seed: an unseeded draw can't be repeated.")
+            if len(modes) > 1:
+                raise CommandError("--skip-pairs needs --mode authors or --mode works: with both, the works pairs "
+                                   "depend on how many author pairs were drawn first.")
+            if opts["replay_model"] or opts["separate_pairings"]:
+                raise CommandError("--skip-pairs extends one shared draw; it can't be combined with "
+                                   "--replay-model or --separate-pairings.")
         try:
             prompt = judging.resolve_system_prompt(
                 opts["prompt"], Path(opts["system_prompt"]) if opts["system_prompt"] else None, opts["replicate"])
@@ -179,6 +227,17 @@ class Command(BaseCommand):
         opts["_prompt"] = prompt
         self.stdout.write(f"System prompt: {prompt.name}{'' if prompt.is_default else ' (experiment: off the published ladders)'}"
                           f" — {prompt.text!r}")
+        schema = opts["_schema"] = "neutral" if opts["neutral_schema"] else "canonical"
+        used = {(b.request_options or {}).get("answer_schema", "canonical")
+                for b in LLMBatch.objects.filter(system_prompt=prompt).only("request_options")}
+        if used - {schema}:
+            raise CommandError(f"Prompt {prompt.name!r} was run with the {used.pop()} answer schema; "
+                               f"its runs can't mix schemas (save the experiment under a new prompt name).")
+        self.stdout.write(f"Answer field: {judging.answer_key(schema)!r}")
+        if schema == "canonical" and "canon" not in prompt.text.lower():
+            self.stderr.write(self.style.WARNING(
+                "The prompt doesn't mention canonicity, but the answer field 'more_canonical' does; "
+                "pass --neutral-schema to keep the word out of the request."))
         system_prompt = prompt.text
         decision_instructions = system_prompt  # decision models answer a choice question; no "Answer 1 or 2."
         system_prompt = f"{system_prompt}\n\n{judging.OUTPUT_INSTRUCTIONS}"
@@ -241,14 +300,28 @@ class Command(BaseCommand):
                 unplayed = sum(not games.get(i.pk) for i in items)
                 self.stdout.write(f"{mode}: pairing by the Bradley–Terry fit"
                                   + (f" ({unplayed} items with no games placed by their MLAIB prior)" if unplayed else ""))
+            if opts["ignore_history"]:
+                # Only the draw forgets the history; the fit above still rates every item.
+                pair_counts, games = {}, {}
+                self.stdout.write(f"{mode}: ignoring past matchups, every item starts at zero games")
             count = opts["count"]
             if opts["games_per_item"] is not None:
                 count = max(1, round(len(items) * opts["games_per_item"] / 2))
-            self.stdout.write(f"{mode}: {len(items)} items, {count} pairings")
-            pair_args = (items, count, rng, pair_counts, games, ratings)
-            shared = None if opts["separate_pairings"] else _generate_pairings(*pair_args)
+            if skip >= count:
+                raise CommandError(f"--skip-pairs {skip} leaves nothing of a {count}-pairing draw.")
+            self.stdout.write(f"{mode}: {len(items)} items, {count} pairings"
+                              + (" drawn uniformly at random" if opts["pair_by"] == "random" else "")
+                              + (f", skipping the first {skip} (already judged)" if skip else ""))
+            if opts["pair_by"] == "random":
+                draw = lambda: random_pairings(items, count, rng)  # noqa: E731
+            else:
+                draw = lambda: _generate_pairings(items, count, rng, pair_counts, games, ratings)  # noqa: E731
+            shared = None if opts["separate_pairings"] else draw()
             for slug in models:
-                pairings = shared or _generate_pairings(*pair_args)
+                pairings = shared or draw()
+                if skip:
+                    check_skipped(slug, mode, prompt, pairings, opts)
+                    pairings = pairings[skip:]
                 plan.append((slug, mode, pairings))
 
         # Cost estimate.
@@ -379,6 +452,50 @@ def openrouter_base(slug: str) -> str:
     return slug.strip().split(":", 1)[0]
 
 
+def random_pairings(items, count: int, rng: random.Random) -> list[tuple]:
+    """``count`` distinct pairs drawn uniformly, in random order within each pair."""
+    possible = len(items) * (len(items) - 1) // 2
+    if count > possible:
+        raise CommandError(f"Only {possible} distinct pairs among {len(items)} items; asked for {count}.")
+    seen: set[tuple[int, int]] = set()
+    pairings = []
+    while len(pairings) < count:
+        a, b = rng.sample(items, 2)
+        key = (min(a.pk, b.pk), max(a.pk, b.pk))
+        if key not in seen:
+            seen.add(key)
+            pairings.append((a, b))
+    return pairings
+
+
+def check_skipped(slug: str, mode: str, prompt, pairings, opts) -> None:
+    """Refuse --skip-pairs N unless the draw's first N pairs are exactly what ``slug`` already judged.
+
+    "Already judged" is every pair, in order, of this prompt's earlier batches for the model and content
+    type drawn the same way (seed, --pair-by, --ignore-history), failed batches aside. A mismatch means
+    the draw no longer repeats the earlier one (the fit, the items or the pairing code changed), so
+    extending it would leave some pairs unjudged and judge others twice.
+    """
+    skip = opts["skip_pairs"]
+    batches = (LLMBatch.objects
+               .filter(system_prompt=prompt, model_slug=slug, content_type="author" if mode == "authors" else "work",
+                       request_options__seed=opts["seed"], request_options__pair_by=opts["pair_by"],
+                       request_options__ignore_history=bool(opts["ignore_history"]))
+               .exclude(status__in=["failed", "expired", "cancelled"]).order_by("id"))
+    earlier = [tuple(p) for b in batches for p in b.manifest["pairs"]]
+    drawn = [(a.pk, b.pk) for a, b in pairings]
+    if earlier == drawn[:skip]:
+        return
+    where = f"{slug} {mode} under {prompt.name!r} with seed {opts['seed']}"
+    if not earlier:
+        raise CommandError(f"{where} has no earlier run to extend; run it without --skip-pairs first.")
+    if earlier == drawn[:len(earlier)]:
+        raise CommandError(f"{where} has already judged the first {len(earlier)} pairs of this draw; "
+                           f"pass --skip-pairs {len(earlier)}.")
+    raise CommandError(f"{where}: the {len(earlier)} pairs already judged aren't the start of this draw, so the "
+                       f"fit, the items or the pairing code have changed since; the earlier run can't be extended.")
+
+
 def pairing_ratings(items, fit) -> dict[int, float]:
     """pk → rating used for opponent proximity: the Bradley–Terry fit (Elo for an item outside it).
 
@@ -410,6 +527,11 @@ def batch_fields(slug, mode, pairings, requests, votes, caps, system_prompt, opt
             "sync": bool(opts.get("sync")),
             "provider_sort": opts.get("provider_sort"),
             "replay_model": opts.get("replay_model"),
+            "answer_schema": opts.get("_schema", "canonical"),
+            "pair_by": None if opts.get("replay_model") else opts.get("pair_by"),
+            "ignore_history": bool(opts.get("ignore_history")) and not opts.get("replay_model"),
+            "seed": None if opts.get("replay_model") else opts.get("seed"),
+            "skip_pairs": opts.get("skip_pairs") or 0,
         },
     }
 
@@ -417,11 +539,12 @@ def batch_fields(slug, mode, pairings, requests, votes, caps, system_prompt, opt
 def build_requests(pairings, mode: str, system_prompt: str, votes: int, caps: dict, opts: dict) -> list[dict]:
     requests = []
     orders = judging.vote_orders(votes)
+    schema = opts.get("_schema", "canonical")
     for i, (a, b) in enumerate(pairings):
         for j, order in enumerate(orders):
             first, second = (a, b) if order == "AB" else (b, a)
             if caps.get("decisions"):
-                body = judging.build_decision_body(first, second, mode, caps["instructions"])
+                body = judging.build_decision_body(first, second, mode, caps["instructions"], schema)
                 requests.append({"custom_id": f"p{i}-v{j}", "body": body})
                 continue
             body = {
@@ -433,7 +556,7 @@ def build_requests(pairings, mode: str, system_prompt: str, votes: int, caps: di
             }
             # Models without strict schemas answer in plain text ("1"/"2").
             if caps["structured"]:
-                body["response_format"] = judging.RESPONSE_FORMAT
+                body["response_format"] = judging.response_format(schema)
             if caps["reasoning"] and opts["reasoning_effort"] != "omit":
                 body["reasoning"] = {"effort": opts["reasoning_effort"]}
             if opts.get("provider_sort"):

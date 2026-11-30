@@ -57,6 +57,34 @@ def test_binary_prompt_and_schema():
     assert list(schema["properties"]) == ["more_canonical"]
 
 
+def test_neutral_schema_never_names_the_criterion():
+    fmt = judging.response_format("neutral")
+    assert "canon" not in json.dumps(fmt).lower()
+    assert fmt["json_schema"]["schema"]["required"] == ["choice"]
+    assert judging.parse_judgment('{"choice": 2}') == (2, None)
+    assert judging.vote_record("BA", '{"choice": 2}')["p_a"] == 1.0
+    a, b = Author(name="Herman Melville"), Author(name="Emily Dickinson")
+    body = judging.build_decision_body(a, b, "authors", "Choose one.", "neutral")
+    assert list(body["questions"]) == ["choice"] and "canon" not in json.dumps(body).lower()
+    answer = {"choice": {"type": "choice", "choice": "1", "probabilities": {"1": 0.9, "2": 0.1}}}
+    assert judging.decision_vote_record("BA", answer)["p_a"] == 0.0
+
+
+def test_random_pairings_are_distinct_and_bounded():
+    import random
+
+    from django.core.management.base import CommandError
+
+    from core.management.commands.submit_llm_batch import random_pairings
+
+    items = [Author(pk=i, name=str(i)) for i in range(5)]
+    pairs = random_pairings(items, 10, random.Random(0))  # every possible pair
+    assert len({frozenset((a.pk, b.pk)) for a, b in pairs}) == 10
+    assert all(a.pk != b.pk for a, b in pairs)
+    with pytest.raises(CommandError):
+        random_pairings(items, 11, random.Random(0))
+
+
 def test_vote_record_prefers_logprobs():
     logprobs = {"content": [
         {"token": '{"', "logprob": 0},
@@ -205,6 +233,93 @@ class SyncSubmitTests(TestCase):
         m = LLMMatchup.objects.get()
         assert m.score_a == 0.5  # always "1" across both orders = followed presentation order
         assert m.batch_id == b.pk
+        assert b.request_options["answer_schema"] == "canonical"
+
+    def test_neutral_schema_keeps_canonicity_out_of_the_request(self):
+        catalog = [{"id": "openai/gpt-6-luna", "supported_parameters": ["structured_outputs"],
+                    "pricing": {"prompt": "0.0000001", "completion": "0.0000005"}}]
+        bodies = []
+
+        def fake_completion(model, body):
+            bodies.append(body)
+            return {"choices": [{"message": {"content": '{"choice": 1}'}}], "usage": {"cost": 0.00002}}
+
+        def run(*extra):
+            with patch("core.openrouter.list_models", return_value=catalog), \
+                 patch("core.openrouter.chat_completion", side_effect=fake_completion), \
+                 patch("core.management.commands.collect_llm_batches.RAW_DIR") as raw:
+                raw.__truediv__.return_value.write_text = lambda *_: None
+                call_command("submit_llm_batch", "--mode", "authors", "--count", "1", "--models",
+                             "openai/gpt-6-luna", "--prompt", "choose-one", "--pair-by", "random", "--sync",
+                             *extra, stdout=StringIO(), stderr=StringIO())
+
+        run("--neutral-schema", "--ignore-history")  # one arm of a prompt experiment
+        assert len(bodies) == 2 and all("canon" not in json.dumps(b).lower() for b in bodies)
+        assert bodies[0]["messages"][0]["content"] == f"Choose one.\n\n{judging.OUTPUT_INSTRUCTIONS}"
+        b = LLMBatch.objects.get()
+        assert b.request_options["answer_schema"] == "neutral" and b.request_options["pair_by"] == "random"
+        assert b.request_options["ignore_history"] is True
+        assert LLMMatchup.all_objects.get().score_a == 0.5
+        # A prompt's runs can't mix answer schemas.
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError, match="can't mix schemas"):
+            run()
+
+
+class SkipPairsTests(TestCase):
+    """--skip-pairs extends an earlier, smaller run of the same draw without judging a pair twice."""
+
+    slug = "openai/gpt-6-luna"
+
+    def setUp(self):
+        for i in range(6):
+            Author.objects.create(name=f"Author {i}", mlaib_elo=1000 + 100 * i, elo_rating=1000 + 100 * i)
+
+    def run_cmd(self, *extra, seed="1", mode="authors"):
+        catalog = [{"id": self.slug, "supported_parameters": ["structured_outputs"],
+                    "pricing": {"prompt": "0", "completion": "0"}}]
+        reply = {"choices": [{"message": {"content": '{"choice": 1}'}}], "usage": {"cost": 0}}
+        with patch("core.openrouter.list_models", return_value=catalog), \
+             patch("core.openrouter.chat_completion", return_value=reply), \
+             patch("core.management.commands.collect_llm_batches.RAW_DIR") as raw:
+            raw.__truediv__.return_value.write_text = lambda *_: None
+            call_command("submit_llm_batch", "--mode", mode, "--models", self.slug, "--prompt", "choose-one",
+                         "--neutral-schema", "--ignore-history", "--seed", seed, "--sync", *extra,
+                         stdout=StringIO(), stderr=StringIO())
+
+    def pairs(self):
+        return [tuple(p) for b in LLMBatch.objects.order_by("id") for p in b.manifest["pairs"]]
+
+    def test_extension_judges_only_the_rest_of_the_draw(self):
+        self.run_cmd("--count", "4")
+        first = self.pairs()
+        self.run_cmd("--count", "10", "--skip-pairs", "4")
+        both = self.pairs()
+        assert both[:4] == first and len(both) == 10
+        assert len({frozenset(p) for p in both}) == 10  # every pair once: C(6, 2) = 15 possible
+        LLMBatch.objects.all().delete()
+        LLMMatchup.all_objects.all().delete()
+        self.run_cmd("--count", "10")
+        assert self.pairs() == both  # the same as drawing all ten at once
+        assert LLMBatch.objects.get().request_options["seed"] == 1
+
+    def test_skip_must_match_what_was_judged(self):
+        from django.core.management.base import CommandError
+
+        with pytest.raises(CommandError, match="no earlier run"):
+            self.run_cmd("--count", "10", "--skip-pairs", "4")
+        self.run_cmd("--count", "4")
+        with pytest.raises(CommandError, match="pass --skip-pairs 4"):
+            self.run_cmd("--count", "10", "--skip-pairs", "3")
+        with pytest.raises(CommandError, match="no earlier run"):
+            self.run_cmd("--count", "10", "--skip-pairs", "4", seed="2")
+        Author.objects.filter(name="Author 5").update(elo_rating=1050)  # the ratings behind proximity moved
+        with pytest.raises(CommandError, match="aren't the start of this draw"):
+            self.run_cmd("--count", "10", "--skip-pairs", "4")
+        with pytest.raises(CommandError, match="--mode authors or --mode works"):
+            self.run_cmd("--count", "10", "--skip-pairs", "4", mode="both")
+        assert LLMBatch.objects.count() == 1  # nothing was sent
 
 
 # ── per-model views ───────────────────────────────────────────────────────────
@@ -536,7 +651,7 @@ class PairByFitTests(TestCase):
         real = cmd._generate_pairings
 
         def spy(*args):
-            seen.append(args[5])
+            seen.append(args)  # (items, count, rng, pair_counts, games, ratings)
             return real(*args)
 
         with patch("core.openrouter.list_models", return_value=catalog), patch.object(cmd, "_generate_pairings", spy):
@@ -545,8 +660,40 @@ class PairByFitTests(TestCase):
         return seen
 
     def test_submit_pairs_by_fit_by_default(self):
-        [ratings] = self._dry_run()
-        assert ratings[self.melville.pk] > ratings[self.halleck.pk]
+        [args] = self._dry_run()
+        assert args[5][self.melville.pk] > args[5][self.halleck.pk]
+        assert args[4][self.melville.pk] == 6  # the published games count toward evening out
 
     def test_pair_by_elo_uses_the_ladder(self):
-        assert self._dry_run("--pair-by", "elo") == [None]
+        [args] = self._dry_run("--pair-by", "elo")
+        assert args[5] is None
+
+    def test_ignore_history_starts_every_item_at_zero_but_keeps_the_fit(self):
+        [args] = self._dry_run("--ignore-history")
+        assert args[3] == {} and args[4] == {}
+        assert args[5][self.melville.pk] > args[5][self.halleck.pk]  # proximity still from the games' fit
+
+
+def test_history_free_draws_are_even_and_nested():
+    """What --ignore-history relies on: from zero games every item gets about its share, whatever an
+    uneven history would have done, and a smaller draw with the same seed is a prefix of a larger one."""
+    import random
+    from collections import Counter
+
+    from core.management.commands.run_llm_elo import _generate_pairings
+
+    items = [Author(pk=i, name=str(i), elo_rating=1000 + 50 * i) for i in range(1, 21)]
+    ratings = {i.pk: i.elo_rating for i in items}
+
+    def games(history):
+        pairs = _generate_pairings(items, 80, random.Random(1), {}, history, ratings)  # 8 games per item
+        return Counter(x.pk for pair in pairs for x in pair)
+
+    assert min(games({})[i.pk] for i in items) >= 6
+    skewed = games({1: 40, 2: 40, 19: 40, 20: 40})  # e.g. the top tier after extra rounds
+    assert max(skewed[pk] for pk in (1, 2, 19, 20)) <= 2  # starved: why experiments ignore history
+
+    def pks(count):
+        return [(a.pk, b.pk) for a, b in _generate_pairings(items, count, random.Random(1), {}, {}, ratings)]
+
+    assert pks(80)[:30] == pks(30)

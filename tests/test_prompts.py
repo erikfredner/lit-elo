@@ -15,8 +15,8 @@ from core.ratings import rebuild_ratings, scopes_for
 SLUG = "typesafe/jev-1.14"
 
 
-def _answer(choice):
-    return {"more_canonical": {"type": "choice", "choice": choice, "probabilities": {"1": 0.5, "2": 0.5}}}
+def _answer(choice, key="more_canonical"):
+    return {key: {"type": "choice", "choice": choice, "probabilities": {"1": 0.5, "2": 0.5}}}
 
 
 class ResolvePromptTests(TestCase):
@@ -59,15 +59,17 @@ class VariantRunTests(TestCase):
             status="completed", applied=True, request_count=2000, votes_per_pairing=2,
             manifest={"pairs": [[self.halleck.pk, self.melville.pk]]},
             system_prompt=SystemPrompt.objects.get(is_default=True))
+        self.keys = []
 
     def _run(self, *extra):
         seen = []
 
         def fake_decide(model, body):
-            q = body["questions"]["more_canonical"]
+            [(key, q)] = body["questions"].items()
             seen.append(q["instructions"])
+            self.keys.append(key)
             pick = "1" if q["criteria"]["1"] == "Herman Melville" else "2"
-            return {"answers": _answer(pick), "usage": {"cost": 0.00001}, "provider": "TypeSafe"}
+            return {"answers": _answer(pick, key), "usage": {"cost": 0.00001}, "provider": "TypeSafe"}
 
         models = lambda output_modalities=None: self.deciders if output_modalities == "decisions" else []
         with patch("core.openrouter.list_models", side_effect=models), \
@@ -111,6 +113,14 @@ class VariantRunTests(TestCase):
         assert len(self._run()) == 2
         assert LLMMatchup.objects.filter(model_used=SLUG).count() == 1
         assert Author.objects.get(pk=self.halleck.pk).elo_rating < 1000
+
+    def test_neutral_schema_for_decision_models(self):
+        seen = self._run("--prompt", "choose-one", "--neutral-schema")
+        assert seen == ["Choose one."] * 2 and self.keys == ["choice"] * 2
+        m = LLMMatchup.all_objects.get(model_used=SLUG)
+        assert m.system_prompt.name == "choose-one" and m.score_a == 0.0  # Melville both times
+        assert m.batch.request_options["answer_schema"] == "neutral"
+        assert self._run() and self.keys[-1] == "more_canonical"  # the default prompt keeps its schema
 
     def test_variant_batches_are_not_replay_sources(self):
         self._run("--prompt", "plain")

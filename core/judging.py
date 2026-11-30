@@ -23,21 +23,39 @@ SYSTEM_PROMPT_PATH = PROMPT_DIR / f"{DEFAULT_PROMPT_NAME}.md"
 
 OUTPUT_INSTRUCTIONS = "Answer 1 or 2."
 
-RESPONSE_FORMAT = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "canonicity_judgment",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "more_canonical": {"type": "integer", "enum": [1, 2]},
-            },
-            "required": ["more_canonical"],
-            "additionalProperties": False,
-        },
-    },
+# The answer field's name reaches the model: it is the property in the chat
+# models' JSON schema and the question key sent to decision models. The
+# "canonical" schema names the criterion; the "neutral" one doesn't, for prompts
+# that must not mention canonicity (e.g. "Choose one.").
+ANSWER_SCHEMAS = {
+    "canonical": ("canonicity_judgment", "more_canonical"),
+    "neutral": ("answer", "choice"),
 }
+ANSWER_KEYS = [key for _, key in ANSWER_SCHEMAS.values()]
+
+
+def answer_key(schema: str = "canonical") -> str:
+    return ANSWER_SCHEMAS[schema][1]
+
+
+def response_format(schema: str = "canonical") -> dict:
+    name, key = ANSWER_SCHEMAS[schema]
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": name,
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {key: {"type": "integer", "enum": [1, 2]}},
+                "required": [key],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+RESPONSE_FORMAT = response_format()
 
 # Clamp probabilistic votes (stated confidence or logprobs) so one overconfident
 # vote can't produce a full 0/1 result on its own. Binary votes are not clamped.
@@ -118,7 +136,7 @@ def parse_judgment(content: str | None) -> tuple[int, int | None] | None:
         except (json.JSONDecodeError, TypeError):
             continue
         if isinstance(obj, dict):
-            v = obj.get("more_canonical", obj.get("verdict"))
+            v = next((obj[k] for k in [*ANSWER_KEYS, "verdict"] if k in obj), None)
             try:
                 v = int(v)
             except (TypeError, ValueError):
@@ -141,8 +159,8 @@ def logprob_p_first(logprobs: dict | None) -> float | None:
     """P(first-shown item wins) from chat-completions token logprobs.
 
     Finds the token carrying the verdict digit (the first "1"/"2" token after
-    ``more_canonical``) and renormalises over the "1" and "2" alternatives in
-    its ``top_logprobs``.
+    the answer key, e.g. ``more_canonical``) and renormalises over the "1" and
+    "2" alternatives in its ``top_logprobs``.
     """
     if not logprobs:
         return None
@@ -153,7 +171,7 @@ def logprob_p_first(logprobs: dict | None) -> float | None:
         t = tok.get("token", "")
         text_so_far += t
         if not seen_key:
-            if "more_canonical" in text_so_far or "verdict" in text_so_far:
+            if any(k in text_so_far for k in [*ANSWER_KEYS, "verdict"]):
                 seen_key = True
             continue
         if t.strip() not in ("1", "2"):
@@ -207,14 +225,11 @@ def score_from_votes(votes: list[dict]) -> float | None:
 # ``state``. A pairing is one ``choice`` question whose options are "1" and "2",
 # answered with the pick and a probability per option.
 
-DECISION_QUESTION = "more_canonical"
-
-
-def build_decision_body(first, second, mode: str, instructions: str) -> dict:
+def build_decision_body(first, second, mode: str, instructions: str, schema: str = "canonical") -> dict:
     return {
         "state": build_user_prompt(first, second, mode),
         "questions": {
-            DECISION_QUESTION: {
+            answer_key(schema): {
                 "type": "choice",
                 "instructions": instructions,
                 "criteria": {"1": item_label(first, mode), "2": item_label(second, mode)},
@@ -230,7 +245,8 @@ def decision_vote_record(order: str, answers: dict | None, probabilistic: bool =
     with ``probabilistic`` the reported probability is used, clamped like logprobs.
     A refusal, a missing answer or an unexpected type is unusable, never a loss.
     """
-    answer = (answers or {}).get(DECISION_QUESTION) or {}
+    answers = answers or {}
+    answer = next((answers[k] for k in ANSWER_KEYS if k in answers), None) or {}
     if answer.get("type") != "choice" or str(answer.get("choice")) not in ("1", "2"):
         return None
     verdict = int(answer["choice"])

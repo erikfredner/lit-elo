@@ -286,6 +286,27 @@ def era_sum(M: pd.DataFrame, lo: int, hi: int) -> pd.Series:
     return M[[c for c in M.columns if lo <= c <= hi]].sum(axis=1)
 
 
+def counts_since(a: pd.DataFrame, w: pd.DataFrame, year: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Copies of ``load()``'s tables whose MLAIB counts are the records dated ``year`` or later.
+
+    For authors and works alike: ``count``/``ln``, and the works' ``author_count``/``aln``. The MLAIB indexes
+    individual works almost only from 1981 on, so all-years author counts set authors against older
+    scholarship than their works. Undated records drop out. The all-years values stay as ``count_all``,
+    ``ln_all`` and (works) ``aln_all``.
+    """
+    a, w = a.copy(), w.copy()
+    w["aln_all"] = w["aln"]
+    for d, M in [(a, author_year_matrix(a)), (w, work_year_matrix(w))]:
+        d["count_all"], d["ln_all"] = d["count"], d["ln"]
+        d["count"] = era_sum(M, year, 9999).astype(int)
+        d["ln"] = np.log(d["count"])
+    if (a["count"] == 0).any() or (w["count"] == 0).any():
+        raise ValueError(f"some items have no MLAIB records from {year} on")
+    w["author_count"] = w.author_id.map(a["count"])
+    w["aln"] = np.log(w.author_count)
+    return a, w
+
+
 def weighted_log(M: pd.DataFrame, totals: pd.Series, alpha: float) -> np.ndarray:
     """log sum_y n_y * total_y^-alpha: alpha 0 is the raw count, 1 weights each year's scholarship equally."""
     return np.log((M.values * totals.reindex(M.columns).values ** -alpha).sum(axis=1))
