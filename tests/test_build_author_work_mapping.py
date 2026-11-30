@@ -78,3 +78,72 @@ def test_authors_named_only_in_themes_are_not_subjects():
     )
     r = record(block("American literature", ["Upton, Bertha(1849-1912)"]), theme=theme)
     assert [a for a, _, _ in build.parse_record(r)] == ["Upton, Bertha(1849-1912)"]
+
+
+# ── Keeping authors.csv's IDs, headings and metadata across rescans ────────────
+
+def entry(heading, count, isni=""):
+    from normalize_mlaib import parse_author_field
+
+    ap = parse_author_field(heading)
+    return {"author_raw": heading, "last_name": ap["last_name"], "first_name": ap["first_name"],
+            "birth_year": ap["birth"] or "", "death_year": ap["death"] or "", "isni": isni, "record_count": count}
+
+
+def read(path):
+    import csv
+
+    with path.open(newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def test_settle_heading_prefers_the_most_frequent_heading():
+    from collections import Counter
+
+    e = entry("Kingston, Maxine Hong(1940- )", 3)
+    e["headings"] = Counter({"Kingston, Maxine Hong(1940- )": 1, "Kingston, Maxine Hong(1940-2030)": 2})
+    build._settle_heading(e)
+    assert (e["author_raw"], e["death_year"]) == ("Kingston, Maxine Hong(1940-2030)", 2030)
+
+
+def test_a_rescan_keeps_ids_headings_and_metadata(tmp_path, capsys):
+    import csv
+
+    fields = build.AUTHOR_FIELDS + ["viaf_id", "gender", "wikipedia_url"]
+    with (tmp_path / "authors.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields)
+        w.writeheader()
+        w.writerow({"author_id": 7, "first_name": "William", "last_name": "Faulkner", "birth": "1897", "death": "1962",
+                    "mlaib_record_count": 100, "heading": "Faulkner, William(1897-1962)", "isni": "",
+                    "viaf_id": "123", "gender": "male", "wikipedia_url": "https://en.wikipedia.org/wiki/William_Faulkner"})
+        w.writerow({"author_id": 9, "first_name": "Gone", "last_name": "Author", "birth": "1900", "death": "",
+                    "mlaib_record_count": 1, "heading": "Author, Gone(1900- )", "isni": "", "viaf_id": "", "gender": "",
+                    "wikipedia_url": ""})
+
+    # Faulkner turns up under a variant heading of the same key; Hemingway is new and more studied
+    authors = [entry("Faulkner, William Cuthbert(1897-1962)", 150, isni="0000000121440329"), entry("Hemingway, Ernest(1899-1961)", 200)]
+    extra, last_id = build.adopt_previous(authors, tmp_path / "authors.csv")
+    assert (extra, last_id) == (["viaf_id", "gender", "wikipedia_url"], 9)
+    assert "1 authors in authors.csv are not in the scan" in capsys.readouterr().err
+
+    works = [{**entry("Faulkner, William Cuthbert(1897-1962)", 0), "work_title": "Sanctuary", "work_year": "1931", "genres": "novel",
+              "record_count": 5},
+             {**entry("Hemingway, Ernest(1899-1961)", 0), "work_title": "Fiesta", "work_year": "1926", "genres": "novel",
+              "record_count": 4}]
+    build._write_import_csvs(tmp_path, build._sort_authors(authors), works, extra, last_id)
+
+    hemingway, faulkner = read(tmp_path / "authors.csv")
+    assert faulkner == {"author_id": "7", "first_name": "William", "last_name": "Faulkner", "birth": "1897", "death": "1962",
+                        "mlaib_record_count": "150", "heading": "Faulkner, William(1897-1962)", "isni": "0000000121440329",
+                        "viaf_id": "123", "gender": "male", "wikipedia_url": "https://en.wikipedia.org/wiki/William_Faulkner"}
+    assert (hemingway["author_id"], hemingway["viaf_id"], hemingway["gender"]) == ("10", "", "")
+    assert {w["title"]: w["author_id"] for w in read(tmp_path / "works.csv")} == {"Sanctuary": "7", "Fiesta": "10"}
+    assert [r["author_id"] for r in read(tmp_path / "authors.prev.csv")] == ["7", "9"]
+
+
+def test_without_a_previous_file_authors_are_numbered_by_count(tmp_path):
+    authors = build._sort_authors([entry("Faulkner, William(1897-1962)", 150), entry("Hemingway, Ernest(1899-1961)", 200)])
+    build._write_import_csvs(tmp_path, authors, [], *build.adopt_previous(authors, tmp_path / "authors.csv"))
+    rows = read(tmp_path / "authors.csv")
+    assert [(r["last_name"], r["author_id"]) for r in rows] == [("Hemingway", "1"), ("Faulkner", "2")]
+    assert list(rows[0]) == build.AUTHOR_FIELDS + ["viaf_id"]

@@ -19,7 +19,11 @@ Outputs:
                                   MLAIB gives for them
   data/authors.csv              — import-ready author list for import_csv_data,
                                   with each author's MLAIB heading and ISNI
-                                  (lookup_viaf.py keys its cache on the heading)
+                                  (lookup_viaf.py keys its cache on the heading).
+                                  Authors already in it keep their author_id,
+                                  heading and lookup_viaf.py columns; new authors
+                                  are numbered after them (--renumber starts over).
+                                  The old file is kept as authors.prev.csv
   data/works.csv                — import-ready work list for import_csv_data
 """
 
@@ -28,6 +32,7 @@ from __future__ import annotations
 import csv
 import os
 import re
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
@@ -178,30 +183,106 @@ def process_chunk(paths: list[str]) -> list[list[tuple[str, list[str], list[tupl
     return results
 
 
+# authors.csv columns this script computes; any others (lookup_viaf.py's) are carried over
+AUTHOR_FIELDS = ["author_id", "first_name", "last_name", "birth", "death", "mlaib_record_count", "heading", "isni"]
+
+
+def _entry_key(entry: dict) -> tuple[str, str, str]:
+    """_author_agg_key of an author entry (birth_year) or an authors.csv row (birth)."""
+    birth = entry["birth"] if "birth" in entry else entry["birth_year"]
+    return (entry["last_name"].lower(), str(birth or ""), (entry["first_name"] or "")[:3].lower())
+
+
+def _settle_heading(entry: dict) -> None:
+    """Name the author by their most frequent heading (ties: first alphabetically).
+
+    Several headings can share an aggregation key (a death year added later, say),
+    and the first one a worker happened to return would vary from run to run.
+    """
+    headings = entry.pop("headings")
+    raw = min(headings, key=lambda h: (-headings[h], h))
+    if raw != entry["author_raw"]:
+        ap = parse_author_field(raw)
+        entry.update(author_raw=raw, last_name=ap["last_name"], first_name=ap["first_name"],
+                     death_year=ap["death"] or "")
+
+
+def adopt_previous(entries: list[dict], authors_path: Path) -> tuple[list[str], int]:
+    """Give authors already in authors.csv their author_id, names, heading and metadata from it.
+
+    A rescan changes record counts, not who an author is: the heading keys
+    lookup_viaf.py's caches, the ethnicity and gender files and the analyses, the
+    DB matches authors by name, and works.csv refers to the author_id. So an entry
+    whose aggregation key is in the existing file takes that row's author_id, name
+    fields and heading, and keeps every column this script doesn't compute (VIAF,
+    Wikidata, ...) under entry["extra"]. Returns those column names in the file's
+    order and the file's largest author_id, so that new authors never reuse the
+    ID of one the scan no longer finds (those are reported).
+    """
+    if not authors_path.exists():
+        return [], 0
+    with authors_path.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        extra = [f for f in reader.fieldnames or [] if f not in AUTHOR_FIELDS]
+        old = {_entry_key(r): r for r in reader}
+    last_id = max((int(r["author_id"]) for r in old.values()), default=0)
+    kept = 0
+    for entry in entries:
+        row = old.pop(_entry_key(entry), None)
+        if row is None:
+            continue
+        kept += 1
+        entry.update(
+            author_id=int(row["author_id"]), author_raw=row["heading"],
+            first_name=row["first_name"], last_name=row["last_name"],
+            birth_year=row["birth"], death_year=row["death"],
+            extra={f: row[f] for f in extra},
+        )
+    print(f"Kept the author_id, heading and metadata of {kept:,} authors from {authors_path.name}; "
+          f"{len(entries) - kept:,} are new", flush=True)
+    if old:
+        print(f"WARN: {len(old):,} authors in {authors_path.name} are not in the scan and are dropped, e.g. "
+              + "; ".join(r["heading"] for r in list(old.values())[:5]), file=sys.stderr, flush=True)
+    return extra, last_id
+
+
+def _sort_authors(entries) -> list[dict]:
+    return sorted(entries, key=lambda e: (-e["record_count"], e["last_name"], e["author_raw"]))
+
+
 def _write_import_csvs(
     data_dir: Path,
     pres_sorted: list[dict],
     rows_sorted: list[dict],
+    extra: list[str] = (),
+    last_id: int = 0,
 ) -> None:
-    """Write authors.csv and works.csv from pre-sorted author/work entry lists."""
+    """Write authors.csv and works.csv from pre-sorted author/work entry lists.
+
+    Entries with an author_id (from adopt_previous) keep it; the rest are numbered
+    after the largest of those and last_id, most-studied first. extra names the carried-over columns,
+    which follow this script's own; the previous authors.csv is copied to
+    authors.prev.csv first.
+    """
     authors_path = data_dir / "authors.csv"
-    author_csv_fields = [
-        "author_id", "first_name", "last_name", "birth", "death",
-        "mlaib_record_count", "heading", "isni", "viaf_id",
-    ]
+    extra = list(extra) + ([] if "viaf_id" in extra else ["viaf_id"])
+    next_id = max((e["author_id"] for e in pres_sorted if "author_id" in e), default=last_id)
+    next_id = max(next_id, last_id) + 1
+    for entry in pres_sorted:
+        if "author_id" not in entry:
+            entry["author_id"], next_id = next_id, next_id + 1
+    if authors_path.exists():
+        shutil.copy2(authors_path, data_dir / "authors.prev.csv")
     author_id_map: dict[tuple, int] = {}
     with authors_path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=author_csv_fields)
+        writer = csv.DictWriter(fh, fieldnames=AUTHOR_FIELDS + extra)
         writer.writeheader()
-        for i, entry in enumerate(pres_sorted, start=1):
-            a_key = (
-                entry["last_name"].lower(),
-                str(entry["birth_year"]),
-                (entry["first_name"] or "")[:3].lower(),
-            )
-            author_id_map[a_key] = i
+        for entry in pres_sorted:
+            author_id_map[_entry_key(entry)] = entry["author_id"]
             writer.writerow({
-                "author_id": i,
+                **dict.fromkeys(extra, ""),
+                **entry.get("extra", {}),
+                "author_id": entry["author_id"],
                 "first_name": entry["first_name"],
                 "last_name": entry["last_name"],
                 "birth": entry["birth_year"],
@@ -209,7 +290,6 @@ def _write_import_csvs(
                 "mlaib_record_count": entry["record_count"],
                 "heading": entry["author_raw"],
                 "isni": entry["isni"],
-                "viaf_id": "",
             })
     print(f"Wrote {authors_path} ({len(pres_sorted):,} authors)", flush=True)
 
@@ -222,12 +302,7 @@ def _write_import_csvs(
         writer.writeheader()
         work_id = 1
         for entry in rows_sorted:
-            a_key = (
-                entry["last_name"].lower(),
-                str(entry["birth_year"]),
-                (entry["first_name"] or "")[:3].lower(),
-            )
-            aid = author_id_map.get(a_key)
+            aid = author_id_map.get(_entry_key(entry))
             if aid is None:
                 continue
             # genres may be a Counter (from XML scan) or a plain string (from CSV).
@@ -248,7 +323,7 @@ def _write_import_csvs(
     print(f"Wrote {works_path} ({work_id - 1:,} works)", flush=True)
 
 
-def regenerate_from_csv(data_dir: Path) -> None:
+def regenerate_from_csv(data_dir: Path, renumber: bool = False) -> None:
     """Re-generate authors.csv and works.csv from existing mapping CSVs.
 
     Reads author_presence.csv and author_work_mapping.csv, re-parses each
@@ -281,9 +356,8 @@ def regenerate_from_csv(data_dir: Path) -> None:
                 "isni": row.get("isni") or "",
                 "record_count": int(row.get("record_count") or 0),
             }
-    pres_sorted = sorted(
-        author_map.values(), key=lambda e: (-e["record_count"], e["last_name"])
-    )
+    extra, last_id = ([], 0) if renumber else adopt_previous(list(author_map.values()), data_dir / "authors.csv")
+    pres_sorted = _sort_authors(author_map.values())
     print(f"  {len(pres_sorted):,} authors", flush=True)
 
     print("Re-parsing author_work_mapping.csv …", flush=True)
@@ -312,7 +386,7 @@ def regenerate_from_csv(data_dir: Path) -> None:
     )
     print(f"  {len(rows_sorted):,} author-work pairs", flush=True)
 
-    _write_import_csvs(data_dir, pres_sorted, rows_sorted)
+    _write_import_csvs(data_dir, pres_sorted, rows_sorted, extra, last_id)
 
 
 def _add_record(record: list, author_map: dict, work_map: dict) -> None:
@@ -338,8 +412,10 @@ def _add_record(record: list, author_map: dict, work_map: dict) -> None:
                 "birth_year": ap["birth"] or "",
                 "death_year": ap["death"] or "",
                 "isnis": Counter(),
+                "headings": Counter(),
                 "record_count": 0,
             }
+        author_map[a_key]["headings"][author_raw] += 1
         if a_key not in seen_authors:
             seen_authors.add(a_key)
             author_map[a_key]["record_count"] += 1
@@ -388,12 +464,21 @@ def main() -> None:
             "re-scanning the mlaib_data XML files."
         ),
     )
+    parser.add_argument(
+        "--renumber",
+        action="store_true",
+        help=(
+            "Ignore the existing authors.csv: number authors by record count, "
+            "name them by their most frequent heading, and drop the columns "
+            "lookup_viaf.py added."
+        ),
+    )
     args = parser.parse_args()
 
     data_dir = Path(__file__).resolve().parent.parent / "data"
 
     if args.regenerate_from_csv:
-        regenerate_from_csv(data_dir)
+        regenerate_from_csv(data_dir, renumber=args.renumber)
         return
 
     src_dir = data_dir / "mlaib_data"
@@ -492,9 +577,9 @@ def main() -> None:
     ]
     for entry in author_map.values():
         entry["isni"] = _join_isnis(entry.pop("isnis"))
-    pres_sorted = sorted(
-        author_map.values(), key=lambda e: (-e["record_count"], e["last_name"])
-    )
+        _settle_heading(entry)
+    extra, last_id = ([], 0) if args.renumber else adopt_previous(list(author_map.values()), data_dir / "authors.csv")
+    pres_sorted = _sort_authors(author_map.values())
     with presence_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=pres_fields)
         writer.writeheader()
@@ -512,7 +597,7 @@ def main() -> None:
             )
     print(f"Wrote {presence_path} ({len(author_map):,} authors)", flush=True)
 
-    _write_import_csvs(data_dir, pres_sorted, rows_sorted)
+    _write_import_csvs(data_dir, pres_sorted, rows_sorted, extra, last_id)
 
 
 if __name__ == "__main__":
