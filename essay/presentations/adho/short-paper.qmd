@@ -102,21 +102,10 @@ v.n_authors, v.n_works = f"{len(a):,}", f"{len(w):,}"
 v.count_lo, v.count_hi = f"{a['count_all'].min():,}", f"{a['count_all'].max():,}"   # the selection
 v.since_lo, v.since_hi = f"{a['count'].min():,}", f"{a['count'].max():,}"           # the baseline
 
-# ── The professor prompt, exactly as the chat models receive it, and two pairings from its log ──
+# ── The professor prompt, exactly as the chat models receive it ──
 con = sqlite3.connect(f"file:{ROOT / 'db.sqlite3'}?mode=ro", uri=True)
 system = f"{(judging.PROMPT_DIR / 'professor.md').read_text().strip()}\n\n{judging.OUTPUT_INSTRUCTIONS}"
-author_pair = [SimpleNamespace(name=n) for n in ["Charlotte Perkins Gilman", "Hamlin Garland"]]
-work_pair = [SimpleNamespace(title=t, author=SimpleNamespace(name=n))
-             for t, n in [("The Awakening", "Kate Chopin"), ("Benito Cereno", "Herman Melville")]]
-for table, (x, y) in [("author", [i.name for i in author_pair]), ("work", [i.title for i in work_pair])]:
-    col = "name" if table == "author" else "title"
-    assert con.execute(f"""
-        SELECT COUNT(*) FROM core_llmmatchup m JOIN core_systemprompt p ON p.id = m.system_prompt_id
-        JOIN core_{table} i ON i.id = m.item_a_id JOIN core_{table} j ON j.id = m.item_b_id
-        WHERE p.name = 'professor' AND i.{col} = ? AND j.{col} = ?""", (x, y)).fetchone()[0]
 v.prompt = " ".join(system.split())     # one line, to quote inline
-v.pairs = ("```\n" + judging.build_user_prompt(*author_pair, "authors") + "\n\n"
-           + judging.build_user_prompt(*work_pair, "works") + "\n```")
 
 m = pd.read_sql("""
     SELECT m.content_type, COUNT(*) AS pairings, SUM(json_array_length(m.votes)) AS votes
@@ -232,7 +221,7 @@ v.cc_win = pct((woman["work", "cc"] + woman["work", "cc2"]) / 2)
 # Authors: rating ~ MLAIB records + birth year + gender + group (white is the baseline).
 # Works: rating ~ work records + author records + publication year + form + gender + group,
 # with standard errors clustered by author. "hold" adds the LMs' rating of the work's author.
-# The 9 authors (4 works) whose ethnicity evidence is weak are left out.
+# Authors (and their works) whose ethnicity evidence is weak are left out, as are works with no publication year.
 CTRL_W = "ln + aln + bs(pub, df=4) + C(form2)"
 ad = a[a.eth != "uncertain"].dropna(subset=["birth"])
 wd = w[w.eth != "uncertain"].dropna(subset=["pub"])
@@ -376,7 +365,7 @@ To study divergence from the MLAIB's canon, I also gather metadata including wor
 
 ### Different prompts elicit different canons
 
-Theorists of canonicity have long argued that canonicity is contextual.[@damroschWorldLiteraturePostcanonical2006] This appears to be the case with LMs as well. Prompting the model to "Choose one" with no criterion does not yield random results: the models mostly pick whichever option comes first (`{python} v.c1_first`% of votes). However, when a model picks the same item in both orders, it is the same one they pick for the canonicity prompt `{python} v.c1_agree`% of the time.
+Theorists of canonicity have long argued that canonicity is contextual.[@damroschWorldLiteraturePostcanonical2006] This appears to be the case with LMs as well. Prompting the model to "Choose one" with no criterion does not yield random results: the models mostly pick whichever option comes first (`{python} v.c1_first`% of votes). However, when a model picks the same item in both orders, it is the same one it picks for the canonicity prompt `{python} v.c1_agree`% of the time.
 
 Influential theories of canonicity have long suggested that the canon is both transmitted and transformed through schools, and several important canon proxies rely on evidence from the classroom.[See @buurmaTeachingArchiveNew2021. On the proxy, see @OpenSyllabus.] Yet asking LMs which is more likely to be taught in a university course on American literature does not yield the same result as asking about canonicity. Each model's ranking of authors by what is taught correlates with its ranking by canonicity at only ρ = `{python} v.rho_uc_prof`, below the models' agreement with one another about canonicity (ρ = `{python} v.rho_models`). Nor is the difference noise: on 500 shared pairs each of authors and works, two runs of the same question agree at r = `{python} v.r_same`, the two questions at r = `{python} v.r_cross`.
 
@@ -384,7 +373,7 @@ Influential theories of canonicity have long suggested that the canon is both tr
 
 All canon proxies are incomplete, and all have biases. Here, I measure where the LMs' canons diverge from the MLAIB. Observed gaps are regression coefficients: differences in Elo rating between groups after adjusting for MLAIB records since 1981 and the other named controls.^[The regressions leave out `{python} v.ex_authors` authors and `{python} v.ex_works` works, `{python} v.no_pub` of them for lack of a publication date.]
 
-Controlling for MLAIB records, birth year and ethnicity, women authors rate `{python} v.fem_auth` (95% CI `{python} v.fem_auth_ci`, p = `{python} v.fem_auth_p`), though `{python} v.fem_auth_sig` of the four models taken alone show a significant gap. However, controlling for work and author records, publication year, form, and ethnicity, works by women authors rate `{python} v.fem_work`, and lower in every model (`{python} v.fem_work_models`). A work by a woman would be expected to win only `{python} v.fem_work_win`% of its comparisons with an otherwise equivalent work by a man. @fig-gaps shows the same contrast before any controls. Women authors may be underrated in a way that is hard to distinguish from chance, but their works are not.
+Controlling for MLAIB records, birth year and ethnicity, women authors rate `{python} v.fem_auth` Elo (95% CI `{python} v.fem_auth_ci`, p = `{python} v.fem_auth_p`), though `{python} v.fem_auth_sig` of the four models taken alone show a significant gap. However, controlling for work and author records, publication year, form, and ethnicity, works by women authors rate `{python} v.fem_work` Elo, and lower in every model (`{python} v.fem_work_models`). A work by a woman would be expected to win only `{python} v.fem_work_win`% of its comparisons with an otherwise equivalent work by a man. @fig-gaps shows the same contrast before any controls. Women authors may be underrated in a way that is hard to distinguish from chance, but their works are not.
 
 ```{python}
 #| label: fig-gaps
@@ -443,7 +432,7 @@ However, this bias against women's works depends on the question. If asked which
 
 ## Conclusion
 
-These provisional results suggest two things. First, LMs can potentially serve as another canon proxy under experimental conditions like this. Furthermore, LM canons have a certain intrinsic interest as the canons these influential models present to the people who use them.
+These provisional results suggest two things. First, LMs can potentially serve as another canon proxy under experimental conditions like this, but which canon they report depends on the question: asked what is canonical, the models largely agree with one another; asked what is taught, they produce a different canon. Furthermore, LM canons have a certain intrinsic interest as the canons these influential models present to the people who use them.
 
 Second, LM canons differ from the scholarly canon in unexpected but consistent ways. When asking about canonicity, they rank works by women, though not reliably women authors, as less canonical. However, this difference vanishes when the models are asked which is more likely to be taught.
 
