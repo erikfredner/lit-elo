@@ -14,7 +14,6 @@ Requires Python 3.13+ and [uv](https://docs.astral.sh/uv/). API keys go in `.env
 ```bash
 uv sync                       # add --group analysis for the research scripts
 python manage.py migrate
-python manage.py loaddata fixtures/authors.json fixtures/works.json
 python manage.py runserver
 pytest
 ```
@@ -53,7 +52,6 @@ prompts/    system prompts for the LLM judges
 scripts/    MLAIB, VIAF, Wikidata, gender and ethnicity data pipeline
 analysis/   research analyses (read-only)
 essay/      papers and presentations
-writing/    drafts of the About page
 tests/      pytest suite
 ```
 

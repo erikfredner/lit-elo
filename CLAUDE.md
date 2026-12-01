@@ -20,7 +20,6 @@ pytest tests/test_elo.py::test_name
 
 # Database
 python manage.py migrate
-python manage.py loaddata fixtures/authors.json fixtures/works.json
 
 # Import authors/works from data/authors.csv and data/works.csv (skips existing records)
 python manage.py import_csv_data                 # top 5% by mlaib_record_count (--top-pct N)
