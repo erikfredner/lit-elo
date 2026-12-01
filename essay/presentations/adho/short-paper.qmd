@@ -1,9 +1,9 @@
 ---
-title: "How do large language models rank the US literary canon?"
+title: "How do large language models rank authors and works in the US literary canon?"
 format:
+  docx: default
   html:
     embed-resources: true
-  docx: default
   pdf:
     pdf-engine: lualatex
     # TeX Live fonts with Greek (ρ) and a true minus sign; Latin Modern has no Greek
@@ -16,32 +16,40 @@ format:
 execute:
   echo: false
   warning: false
-fig-dpi: 200
+fig-dpi: 300
 jupyter: python3
+bibliography: references.bib
+csl: chicago-notes-bibliography.csl
 ---
 
 ```{python}
 #| include: false
 # Every number quoted below is computed here, from the tables that
 # analysis/gender/build_dataset.py writes (Bradley–Terry ratings refit with no
-# MLAIB prior, on the Elo scale) and from the matchup log in db.sqlite3.
+# MLAIB prior, on the Elo scale), the MLAIB records per year that
+# analysis/gender/mlaib_year_counts.py writes, and the matchup log in db.sqlite3.
 # Render from the repo root:
 #   uv run --group analysis quarto render essay/presentations/adho/short-paper.qmd
+import json
 import sqlite3
 import sys
 import warnings
+from itertools import combinations
 from pathlib import Path
 from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import statsmodels.api as sm
 from IPython.display import Markdown
 
 warnings.filterwarnings("ignore")
 ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "pyproject.toml").exists())
 sys.path.insert(0, str(ROOT))
-from analysis.gender.common import R, SCOPES, ethnicity, load, ols  # noqa: E402
+from analysis.gender.common import JUDGES as SLUGS  # noqa: E402
+from analysis.gender.common import (R, SCOPES, author_year_matrix, counts_since, era_sum,  # noqa: E402
+                                    ethnicity, load, ols)
 from core import judging  # noqa: E402
 
 JUDGE_NAMES = {"haiku": "Claude Haiku 5.5", "luna": "GPT-6 Luna",
@@ -65,6 +73,10 @@ def by_value(xs, fmt=E):
 def P(r, term):
     return f"{r.pvalues[term]:.2f}"
 
+def pct(x):
+    """A share as a whole percentage, without the sign: 0.153 -> 15."""
+    return f"{100 * x:.0f}"
+
 def ordinal(n):
     return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
 
@@ -74,7 +86,10 @@ def rho(d, x, y):
 v = SimpleNamespace()   # the values quoted in the text
 
 # ── Data: authors and works, with gender and the ethnicity proxy ──
-a, w = load()
+# The MLAIB baseline is records dated 1981 or later, for authors and works alike, since the MLAIB indexes
+# individual works almost only from 1981 on. The all-years counts stay as count_all, ln_all, aln_all.
+SINCE = 1981
+a, w = counts_since(*load(), SINCE)
 a = a.join(ethnicity(a)[["eth", "poc", "jew", "black", "latino", "asian_american",
                          "native_american", "mena"]])
 a["oth"] = ((a.poc == 1) & (a.black == 0)).astype(int)       # authors of color who are not Black
@@ -84,7 +99,8 @@ for s in SCOPES:
 for s in ["count", "r_jev", "r_jev@plain"]:
     a[f"rk_{s}"] = a[s].rank(ascending=False, method="min").astype(int)
 v.n_authors, v.n_works = f"{len(a):,}", f"{len(w):,}"
-v.count_lo, v.count_hi = f"{a['count'].min():,}", f"{a['count'].max():,}"
+v.count_lo, v.count_hi = f"{a['count_all'].min():,}", f"{a['count_all'].max():,}"   # the selection
+v.since_lo, v.since_hi = f"{a['count'].min():,}", f"{a['count'].max():,}"           # the baseline
 
 # ── The professor prompt, exactly as the chat models receive it, and two pairings from its log ──
 con = sqlite3.connect(f"file:{ROOT / 'db.sqlite3'}?mode=ro", uri=True)
@@ -98,7 +114,7 @@ for table, (x, y) in [("author", [i.name for i in author_pair]), ("work", [i.tit
         SELECT COUNT(*) FROM core_llmmatchup m JOIN core_systemprompt p ON p.id = m.system_prompt_id
         JOIN core_{table} i ON i.id = m.item_a_id JOIN core_{table} j ON j.id = m.item_b_id
         WHERE p.name = 'professor' AND i.{col} = ? AND j.{col} = ?""", (x, y)).fetchone()[0]
-v.prompt = f"```\n{system}\n```"
+v.prompt = " ".join(system.split())     # one line, to quote inline
 v.pairs = ("```\n" + judging.build_user_prompt(*author_pair, "authors") + "\n\n"
            + judging.build_user_prompt(*work_pair, "works") + "\n```")
 
@@ -106,18 +122,59 @@ m = pd.read_sql("""
     SELECT m.content_type, COUNT(*) AS pairings, SUM(json_array_length(m.votes)) AS votes
     FROM core_llmmatchup m JOIN core_systemprompt p ON p.id = m.system_prompt_id
     WHERE p.name = 'professor' GROUP BY m.content_type""", con).set_index("content_type")
-v.pair_authors, v.pair_works = f"{m.pairings['author']:,}", f"{m.pairings['work']:,}"
 v.votes = f"{m.votes.sum():,}"
 v.retest = f"{a[['r_jev', 'r_jev@professor-retest']].corr().iloc[0, 1]:.3f}"   # whole run repeated on Jev
+# Distinct pairs: a model judged a few pairs again in a later batch, and the four models' pairs barely differ
+pairs = pd.read_sql("""
+    SELECT m.content_type, COUNT(DISTINCT MIN(m.item_a_id, m.item_b_id) || '-' || MAX(m.item_a_id, m.item_b_id)) AS n
+    FROM core_llmmatchup m JOIN core_systemprompt p ON p.id = m.system_prompt_id
+    WHERE p.name = 'professor' GROUP BY m.content_type""", con).set_index("content_type").n
+v.pairs, v.pairs_authors, v.pairs_works = f"{pairs.sum():,}", f"{pairs['author']:,}", f"{pairs['work']:,}"
+
+def matchups(prompt, pair_by=None):
+    """One row per pairing under ``prompt``, with s_lo, the score of the lower item id whatever the order shown."""
+    q = pd.read_sql("""
+        SELECT m.model_used, m.content_type AS ct, m.item_a_id AS a, m.item_b_id AS b, m.score_a AS s, m.votes,
+               json_extract(b.request_options, '$.pair_by') AS pair_by
+        FROM core_llmmatchup m JOIN core_systemprompt p ON p.id = m.system_prompt_id
+        LEFT JOIN core_llmbatch b ON b.id = m.batch_id WHERE p.name = ?""", con, params=[prompt])
+    q["judge"] = q.model_used.map(SLUGS)
+    q["votes"] = q.votes.map(json.loads)
+    q["lo"], q["hi"] = q[["a", "b"]].min(axis=1), q[["a", "b"]].max(axis=1)
+    q["s_lo"] = np.where(q.a == q.lo, q.s, 1 - q.s)
+    return q if pair_by is None else q[q.pair_by == pair_by]
+
+def split_rate(q):
+    """Share of pairings whose two order-swapped votes disagree, which count as draws."""
+    two = q.votes.map(len) == 2
+    return (q.s[two] == 0.5).mean()
+
+def first_share(q):
+    """Share of votes for the first-listed item."""
+    return np.mean([x["verdict"] == 1 for vs in q.votes for x in vs])
+
+prof = matchups("professor")
+v.draws = pct(split_rate(prof))
+v.elo100 = pct(1 / (1 + 10 ** (-100 / 400)))      # what a 100-point Elo advantage means
+
+# ── Gender sources, and (not quoted; for the talk) authors over the selection threshold under the current count ──
+vg, wg = a.viaf_gender, a.wikidata_gender
+n_agree, n_wikidata = ((vg == wg) & vg.isin(["male", "female"])).sum(), (vg == "unknown").sum()
+assert a.gender.isin(["male", "female"]).all() and len(a) - n_agree - n_wikidata == 1   # "the one conflict"
+v.g_agree, v.g_wikidata = f"{n_agree:,}", f"{n_wikidata:,}"
+allc = pd.read_csv(ROOT / "data" / "authors.csv", usecols=["heading", "mlaib_record_count"])
+v.missed = f"{((allc.mlaib_record_count >= a.count_all.min()) & ~allc.heading.isin(a.heading)).sum():,}"
 
 # ── Different prompts ──
 # Overall agreement with the MLAIB under the professor prompt (Spearman, all four models pooled)
 v.rho_authors, v.rho_works = f"{rho(a, 'count', 'r_all'):.2f}", f"{rho(w, 'count', 'r_all'):.2f}"
+v.rho_authors_all, v.rho_works_all = (f"{rho(a, 'count_all', 'r_all'):.2f}",
+                                      f"{rho(w, 'count_all', 'r_all'):.2f}")
 # The bare prompt "Which is more canonical?" (Jev only)
 arendt = a[a.name == "Hannah Arendt"].iloc[0]
 v.arendt_mlaib = ordinal(int(arendt.rk_count))
 v.arendt_plain, v.arendt_prof = f"#{arendt['rk_r_jev@plain']}", f"#{arendt.rk_r_jev}"
-# The university-course prompt, on the authors it played (it skipped the 75 most-studied)
+# The university-course prompt, on the authors it played (every judge has played all of them)
 CTRL_A = "bs(ln, df=5) + bs(birth, df=4)"      # MLAIB record count and birth year, as splines
 uc_rho, prof_rho, uc_fem, uc_poc = [], [], [], []
 for j in JUDGES:
@@ -130,6 +187,46 @@ for j in JUDGES:
 assert min(uc_fem) > 0 and min(uc_poc) > 0       # "rates women and authors of color higher"
 fmt2 = lambda x: f"{x:.2f}"
 v.uc_rho, v.prof_rho = by_value(uc_rho, fmt2), by_value(prof_rho, fmt2)
+
+# Agreement (Spearman, authors unless noted): between models, with MLAIB, across wordings, canonical vs taught
+v.rho_models = by_value([rho(a, f"r_{x}", f"r_{y}") for x, y in combinations(JUDGES, 2)], fmt2)
+v.rho_wording = by_value([rho(d, "r_jev", f"r_jev@{p}") for d in (a, w)              # authors and works
+                          for p in ["plain", "literary-canon", "american-literary-canon"]], fmt2)
+uc_prof = [rho(a, f"r_{j}", f"r_{j}@university-course") for j in JUDGES]
+assert max(uc_prof) < min(rho(a, f"r_{x}", f"r_{y}") for x, y in combinations(JUDGES, 2))
+v.rho_uc_prof = by_value(uc_prof, fmt2)
+
+# "Choose one." against the professor prompt's verdicts on the same 500 random pairs per model and type
+ref = matchups("professor-random").set_index(["judge", "ct", "lo", "hi"]).s_lo
+c1 = matchups("choose-one", "random")
+c1x = pd.concat({"c1": c1.set_index(["judge", "ct", "lo", "hi"]).s_lo, "prof": ref}, axis=1).dropna()
+c1_agree = []
+for ct, q in c1x.groupby(level="ct"):
+    both = (q.prof != 0.5) & (q.c1 != 0.5)            # each prompt picked the same item in both orders
+    c1_agree.append(((q.c1 > 0.5) == (q.prof > 0.5))[both].mean())
+v.c1_first = by_value([first_share(g) for _, g in c1.groupby("judge")], pct)
+v.c1_agree = by_value(c1_agree, pct)
+
+# The same 500 pairs per type (drawn as close calls by the professor fit), asked two questions twice each,
+# with a neutral answer field: correlation of the results within and across questions, and how often the
+# woman's work wins a pairing of a woman's work with a man's (a draw counts half)
+ARMS = {"cc": "central-canon", "cc2": "central-canon-retest",
+        "uc": "university-course-neutral", "uc2": "university-course-neutral-retest"}
+sh = pd.concat({k: matchups(p, "fit").set_index(["judge", "ct", "lo", "hi"]).s_lo for k, p in ARMS.items()},
+               axis=1)
+assert sh.notna().all().all()                          # every arm judged the same pairs
+same, cross, woman = [], [], {}
+for ct, d in [("author", a), ("work", w)]:
+    q = sh.xs(ct, level="ct").reset_index()
+    same += [q.cc.corr(q.cc2), q.uc.corr(q.uc2)]
+    cross += [q[x].corr(q[y]) for x in ("cc", "cc2") for y in ("uc", "uc2")]
+    fl, fh = d.fem.reindex(q.lo).to_numpy(), d.fem.reindex(q.hi).to_numpy()
+    for k in ARMS:
+        woman[ct, k] = np.where(fl == 1, q[k], 1 - q[k])[fl != fh].mean()
+    assert min(woman[ct, "uc"], woman[ct, "uc2"]) > max(woman[ct, "cc"], woman[ct, "cc2"])
+v.r_same, v.r_cross = by_value(same, fmt2), by_value(cross, fmt2)
+v.uc_win = pct((woman["work", "uc"] + woman["work", "uc2"]) / 2)
+v.cc_win = pct((woman["work", "cc"] + woman["work", "cc2"]) / 2)
 
 # ── Gaps against the MLAIB: one authors model and one works model per scope ──
 # Authors: rating ~ MLAIB records + birth year + gender + group (white is the baseline).
@@ -158,6 +255,13 @@ v.fem_auth, v.fem_auth_p = E(F["auth"].params["fem"]), P(F["auth"], "fem")
 v.fem_work = E(F["work"].params["fem"])
 v.fem_work_models = by_size([fit[j]["work"].params["fem"] for j in JUDGES])
 assert all(fit[j]["work"].params["fem"] < 0 for j in JUDGES)    # "in every model"
+assert F["work"].params["fem"] < 2 * min(F["auth"].params["fem"], 0)   # works "much more" than authors
+# Robustness: the same terms against all-years MLAIB counts
+alt = {"auth": ols(f"{R('all')} ~ {CTRL_A.replace('ln,', 'ln_all,')} + fem + jew + black + oth", ad),
+       "work": ols(f"{R('all')} ~ {CTRL_W.replace('ln + aln', 'ln_all + aln_all')} + fem + jew + black + oth",
+                   wd, "author_id")}
+v.fem_auth_all, v.fem_auth_all_p = E(alt["auth"].params["fem"]), P(alt["auth"], "fem")
+v.fem_work_all = E(alt["work"].params["fem"])
 
 def quoted(x):
     return f'"{x.title}"' if x.form == "poetry" else f"*{x.title}*"
@@ -186,51 +290,105 @@ n_fem, n_poc = sig_neg("fem"), max(sig_neg("black"), sig_neg("oth"))
 v.hold_note = ("though only women's works do so in every model" if n_fem == len(JUDGES) > n_poc
                else "in every model" if min(n_fem, sig_neg("black"), sig_neg("oth")) == len(JUDGES)
                else "though not in every model")
+
+# Women: the authors interval, models significant alone, the works gap as a win rate, who drops out
+lo, hi = F["auth"].conf_int().loc["fem"]
+v.fem_auth_ci = f"{E(lo)} to {E(hi)}"
+v.fem_auth_sig = WORDS[sum(fit[j]["auth"].params["fem"] < 0 and fit[j]["auth"].pvalues["fem"] < 0.05
+                           for j in JUDGES)]
+v.fem_work_win = pct(1 / (1 + 10 ** (-F["work"].params["fem"] / 400)))
+v.ex_authors, v.ex_works, v.no_pub = f"{len(a) - len(ad)}", f"{len(w) - len(wd)}", f"{w.pub.isna().sum()}"
+
+# Works gap minus authors gap, resampling authors with their works
+rng = np.random.default_rng(0)
+by_author = dict(list(wd.groupby("author_id")))
+diffs = []
+for _ in range(500):
+    s = rng.choice(ad.index, len(ad))
+    W = pd.concat([by_author[i] for i in s if i in by_author])
+    diffs.append(ols(f"{R('all')} ~ {CTRL_W} + fem + jew + black + oth", W).params["fem"]
+                 - ols(f"{R('all')} ~ {CTRL_A} + fem + jew + black + oth", ad.loc[s]).params["fem"])
+lo, hi = np.percentile(diffs, [2.5, 97.5])
+assert hi < 0
+v.contrast = f"{F['auth'].params['fem'] - F['work'].params['fem']:.0f}"
+v.contrast_ci = f"{-hi:.0f} to {-lo:.0f}"
+
+# Not quoted; for the talk. The works gap on 500 random pairs per model that the fits never saw: logit of the result on the
+# differences in work records, author records, publication year and gender
+ELO_SCALE = 400 / np.log(10)
+rp = matchups("professor-random")
+rp = rp[(rp.ct == "work") & rp.a.isin(wd.index) & rp.b.isin(wd.index)]
+X = np.column_stack([wd.loc[rp.a, c].to_numpy() - wd.loc[rp.b, c].to_numpy() for c in ["ln", "aln", "pc", "fem"]])
+r = sm.GLM(rp.s.to_numpy(), X, family=sm.families.Binomial()).fit(
+    cov_type="cluster", cov_kwds={"groups": pd.factorize(rp.lo.astype(str) + "-" + rp.hi.astype(str))[0]})
+assert r.params[3] < 0 and r.pvalues[3] < 0.05
+v.rand_work, v.rand_work_p = E(r.params[3] * ELO_SCALE), f"{r.pvalues[3]:.3f}"
+
+# Not quoted; for the talk. Figure 1 in numbers: LMs minus MLAIB, women's share of the top k (percentage points)
+def share_gap(d, ks=np.arange(25, 401, 5)):
+    lm, ml = (d.sort_values(c, ascending=False).fem.to_numpy() for c in ("r_all", "count"))
+    return np.array([lm[:k].mean() - ml[:k].mean() for k in ks]) * 100
+gw, ga = share_gap(w), share_gap(a)
+assert gw.max() < 0                                   # "at every cutoff"
+v.fig_work, v.fig_work_mean, v.fig_auth_mean = f"{-gw.max():.0f} to {-gw.min():.0f}", f"{-gw.mean():.0f}", f"{-ga.mean():.0f}"
+
+# The university-course prompt: the same models, controls and items
+uc = {j: {k: ols(f"Q('r_{j}@university-course') ~ {ctrl} + fem + jew + black + oth", d, cl)
+          for k, d, ctrl, cl in [("auth", ad, CTRL_A, None), ("work", wd, CTRL_W, "author_id")]}
+      for j in JUDGES}
+assert all(uc[j]["auth"].params["fem"] > 0 and uc[j]["auth"].pvalues["fem"] < 0.05 for j in JUDGES)
+assert not any(uc[j]["work"].params["fem"] < 0 and uc[j]["work"].pvalues["fem"] < 0.05 for j in JUDGES)
+v.uc_auth = by_value([uc[j]["auth"].params["fem"] for j in JUDGES])
+v.uc_work = by_value([uc[j]["work"].params["fem"] for j in JUDGES])
+
+# Older, not midcentury: top-25 birth years; authors born since 1960; and (not quoted; for the talk) authors
+# born before 1900 against MLAIB records per decade
+M, old = author_year_matrix(a), a.birth < 1900
+dec = {y: rho(pd.DataFrame({"c": era_sum(M, y, y + 9), "r": a.r_all})[old], "c", "r") for y in (1950, 1960, 1990)}
+assert dec[1990] > max(dec[1950], dec[1960])
+v.dec_mid, v.dec_90s = by_value([dec[1950], dec[1960]], fmt2), fmt2(dec[1990])
+v.birth_lm = f"{a.sort_values('r_all', ascending=False).head(25).birth.median():.0f}"
+v.birth_mlaib = f"{a.sort_values('count', ascending=False).head(25).birth.median():.0f}"
+r = ols(f"{R('all')} ~ bs(ln, df=5) + fem + jew + black + oth + recent", ad.assign(recent=(ad.birth >= 1960) * 1))
+assert r.pvalues["recent"] < 0.05
+v.recent = E(r.params["recent"])
 ```
 
 ## Introduction
 
-Empirical study of the literary canon requires the use of proxies such as anthologies, syllabi, and bibliographies. As John Guillory has argued, one paradox of the canon is that, even though it is comprised of a finite number of authors and works, those items can never be comprehensively enumerated. Every proxy of the canon is necessarily incomplete.
+Empirical studies of the literary canon require canon proxies such as anthologies, syllabi, and bibliographies to provide lists of (potentially) canonical authors and works.^[For recent examples, see e.g., @haveralsCanonDynamicsPrinceton2026; @brottragerPatternsCanonMultilingual2025; and @frednerCountingNortonAnthology2024.] Proxies are necessary because, as John Guillory has argued, the canon's authors and works can never be comprehensively enumerated.[@guilloryCulturalCapitalProblem2023, 30] Every proxy is therefore incomplete, so empirical studies of canonicity combine evidence from multiple proxies.
 
-A less theorized but no less important problem is that canonicity is continuous, not binary. If asked, most scholars of nineteenth-century US literature would likely agree that Herman Melville is more canonical than Hamlin Garland, and Garland more than James Wellesley Gally. However, contemporary scholarship almost never records such comparisons explicitly. Other proxies of canonicity make them implicitly, usually as a measure of recurrent attention. The gambit of this research is to ask several LMs to make these comparisons explicitly.
+A less well theorized but no less important problem is that canonicity is continuous, not binary. Most scholars of nineteenth-century US literature would agree that Herman Melville is more canonical than Hamlin Garland, and that Garland is more canonical than James Wellesley Gally. But the scholarly record almost never records such comparisons explicitly. Canon proxies make them implicitly, often by measures of attention such as the number of syllabi on which a given author or work appears.
 
-Doing this shows that LMs construct canons that are related to but distinct from other proxies of the US literary canon. When seeded with data from other proxies, LMs' canons can be compared to other canons. Doing so reveals two key things. First, different prompts elicit different canons. Second, 
+The gambit of the present research is to evaluate large language models (LMs) as another canon proxy by simulating these comparisons, revealing the version of the US literary canon latent in their weights. I present two preliminary findings. First, different questions elicit different canons from LMs. When asked which of two authors or works is more canonical, models largely agree with one another. But when asked which is more likely to be taught, they produce a different canon. Second, LMs' canons depart from the scholarly attention recorded in *The MLA International Bibliography* (MLAIB) in unexpected but consistent ways. While LMs show no reliable gap between women and men in author-to-author comparisons of canonicity, they rate works by women as less canonical than comparable works by men. One way of reading these results is that LMs' training reinforces a traditional canon dominated by dead men. However, another possible interpretation is that the concept of canonicity itself is discursively centered on this particular formation, and prompting LMs to compare authors and works reveals that bias in the concept itself.[@underwoodMappingLatentSpaces2022]
 
-Language models (LMs) like Claude and ChatGPT may be another such proxy, and an unusually influential one. This paper asks whether LMs can be treated as proxies for canonicity, and what kind of canons they construct. I argue that LMs can serve as proxies when seeded with data from other proxies, rather than asked to "list the authors of the American literary canon," and that doing so reveals how their canons differ from those proxies.
+## Methods
 
-## Method
+I seed a database with US works and authors from the MLAIB, reusing data from a previous project.[@frednerMLAInternationalBibliographys2024] MLAIB subject counts measure scholarly attention and have previously been used as measures of canonicity.[@porterPopularityPrestige2018] Seed data is limited to `{python} v.n_authors` of the most-studied authors of American literature (`{python} v.count_lo` to `{python} v.count_hi` MLAIB subject records each) and `{python} v.n_works` of their works. Because the MLAIB only began indexing individual works in 1981, I compare both authors and works with their MLAIB records since then.
 
-I seed a database from MLAIB data released for another project [tk cite]: the `{python} v.n_authors` most-studied authors of American literature (the top 5% by MLAIB subject records, `{python} v.count_lo` to `{python} v.count_hi` each) and `{python} v.n_works` of their works. MLAIB subject counts measure scholarly attention and have been used as measures of canonicity [tk see Porter].
+Given two authors or works, I ask four LMs (Claude Haiku 5.5, GPT-6 Luna, DeepSeek V4.1 Flash and Jev 1.14, all at low reasoning effort) to choose the more canonical of the two: "`{python} v.prompt`" Each pairing is asked in both orders (i.e., "Melville or Garland?" and separately "Garland or Melville?") to cancel out a tendency to favor the first option, and a split decision counts as a draw (`{python} v.draws`% of pairings). The models judged `{python} v.pairs` distinct pairs, `{python} v.votes` votes in all. Pairings match items with similar ratings, which start from MLAIB record counts. Further methodological details are available in the project repository.
 
-Four LMs (`{python} ", ".join(JUDGE_NAMES.values())`) each choose the more canonical of two authors, or of two works. Each pairing is asked in both orders to cancel position bias, and a split counts as a draw. Pairs are drawn between items with similar current ratings, starting from ratings seeded by MLAIB counts. The main prompt (below) produced `{python} v.pair_authors` author and `{python} v.pair_works` work pairings (`{python} v.votes` votes); repeating its whole run on Jev 1.14 correlates with the first at r = `{python} v.retest`.
+I express each item's strength in the canonical "game" on the Elo scale familiar from chess, where a 100-point advantage means winning `{python} v.elo100`% of comparisons, counting draws as half.
 
-Results are rated with Elo, the chess rating, and with a Bradley–Terry model, which fits all results at once and gives each item an interval for its likely rank, since many comparisons are close calls (George Lippard or William Bronk?). The project site's fit uses MLAIB counts as a prior; the comparisons below refit without it. Gender comes from VIAF and Wikidata, an ethnicity proxy from Wikidata, Wikipedia and MLAIB tags, and form from MLAIB genre tags. A "gap" below is a regression coefficient: the difference in rating (Elo scale) between groups after adjusting for MLAIB records and the other controls named. Specifications, robustness checks and code are in the repository; results are at <https://fredner.org/lit-elo/>.
+To study divergence from the MLAIB's canon, I also gather metadata including works' forms, from MLAIB genre tags, and authors' genders, from VIAF and Wikidata, which agree for `{python} v.g_agree` of the `{python} v.n_authors` authors. For `{python} v.g_wikidata` more, VIAF records no gender and Wikidata supplies it, and the one conflict is coded as VIAF has it. This does not represent authors' gender identities with perfect accuracy, but it is substantially reproducible, and it indicates the literary traditions within which authors and works have been received.[@mandellGenderCulturalAnalytics2019]
 
 ## Discussion
 
-**Different prompts elicit different canons.** This paper focuses on one. The models receive this system prompt:
+### Different prompts elicit different canons
 
-```{python}
-#| output: asis
-print(v.prompt)
-```
+Theorists of canonicity have long argued that canonicity is contextual.[@damroschWorldLiteraturePostcanonical2006] This appears to be the case with LMs as well. Prompting the model to "Choose one" with no criterion does not yield random results: the models mostly pick whichever option comes first (`{python} v.c1_first`% of votes). However, when a model picks the same item in both orders, it is the same one they pick for the canonicity prompt `{python} v.c1_agree`% of the time.
 
-with a pair of authors or works, such as:
+Influential theories of canonicity have long suggested that the canon is both transmitted and transformed through schools, and several important canon proxies rely on evidence from the classroom.[See @buurmaTeachingArchiveNew2021. On the proxy, see @OpenSyllabus.] Yet asking LMs which is more likely to be taught in a university course on American literature does not yield the same result as asking about canonicity. Each model's ranking of authors by what is taught correlates with its ranking by canonicity at only ρ = `{python} v.rho_uc_prof`, below the models' agreement with one another about canonicity (ρ = `{python} v.rho_models`). Nor is the difference noise: on 500 shared pairs each of authors and works, two runs of the same question agree at r = `{python} v.r_same`, the two questions at r = `{python} v.r_cross`.
 
-```{python}
-#| output: asis
-print(v.pairs)
-```
+### LM canons have different biases than other canon proxies
 
-(Jev 1.14, a decision model, receives the same prompt and pair as a two-option question.) Other wordings produce other canons. Asked only "Which is more canonical?", Jev 1.14 ranks Hannah Arendt (`{python} v.arendt_mlaib` by MLAIB records) `{python} v.arendt_plain` rather than `{python} v.arendt_prof`. Asking which is "more likely to be taught in a university course on American literature" agrees less with the MLAIB (ρ = `{python} v.uc_rho` by model, against `{python} v.prof_rho` for the professor prompt on the same authors) and rates women and authors of color higher. Under the professor prompt, the LMs agree with the MLAIB loosely (ρ = `{python} v.rho_authors` for authors, `{python} v.rho_works` for works).
+All canon proxies are incomplete, and all have biases. Here, I measure where the LMs' canons diverge from the MLAIB. Observed gaps are regression coefficients: differences in Elo rating between groups after adjusting for MLAIB records since 1981 and the other named controls.^[The regressions leave out `{python} v.ex_authors` authors and `{python} v.ex_works` works, `{python} v.no_pub` of them for lack of a publication date.]
 
-**Relative to the MLAIB, LMs do not down-rank women authors, but they do down-rank their works.** Controlling for MLAIB records, birth year and ethnicity, women authors rate `{python} v.fem_auth` (p = `{python} v.fem_auth_p`). Controlling for work and author records, publication year, form and ethnicity, works by women rate `{python} v.fem_work`, in every model (`{python} v.fem_work_models`). `{python} v.top25` (@fig-gaps).
-
-**Relative to the MLAIB, LMs show no consistent bias for or against authors of color as a group, but that conceals differential treatment of Black and other authors of color.** Compared with white authors, controlling for records, birth year and gender, authors of color rate `{python} v.poc` (p = `{python} v.poc_p`), with the sign depending on the model (`{python} v.poc_models`). Black authors rate `{python} v.black` and other authors of color `{python} v.oth`, and every model splits the two groups, by `{python} v.split` (@fig-models). The split extends to works, but the Black premium mostly does not: works by Black authors rate `{python} v.black_work` (p = `{python} v.black_work_p`), works by other authors of color `{python} v.oth_work`. As with women, the LMs rank works by authors of color below what their own ratings of those authors predict (Black `{python} v.hold["black"]`, other `{python} v.hold["oth"]`, women `{python} v.hold["fem"]`), `{python} v.hold_note`.
+Controlling for MLAIB records, birth year and ethnicity, women authors rate `{python} v.fem_auth` (95% CI `{python} v.fem_auth_ci`, p = `{python} v.fem_auth_p`), though `{python} v.fem_auth_sig` of the four models taken alone show a significant gap. However, controlling for work and author records, publication year, form, and ethnicity, works by women authors rate `{python} v.fem_work`, and lower in every model (`{python} v.fem_work_models`). A work by a woman would be expected to win only `{python} v.fem_work_win`% of its comparisons with an otherwise equivalent work by a man. @fig-gaps shows the same contrast before any controls. Women authors may be underrated in a way that is hard to distinguish from chance, but their works are not.
 
 ```{python}
 #| label: fig-gaps
-#| fig-cap: "Women's share of the top k authors and works ranked by the LMs, minus their share of the top k ranked by MLAIB records."
+#| fig-cap: "Women's share of the top k authors and works ranked by the LMs, minus their share of the top k ranked by MLAIB records from 1981 on (unadjusted)."
 INK, INK2, GRID = "#0b0b0b", "#52514e", "#e6e5e1"
 BLUE, ORANGE, GREEN, VIOLET = "#2a78d6", "#eb6834", "#008300", "#6250d6"
 plt.rcParams.update({"pdf.fonttype": 42, "font.size": 8, "text.color": INK, "axes.labelcolor": INK2, "xtick.color": INK2,
@@ -262,15 +420,17 @@ def women_share(d, col):
 
 ax.axhline(0, color=INK2, lw=0.8)
 ax.grid(axis="y", color=GRID, lw=0.6)
+ends = []
 for d, color, label in [(a, BLUE, "Authors"), (w, ORANGE, "Works")]:
     diff = women_share(d, "r_all") - women_share(d, "count")     # LMs minus MLAIB
     ax.plot(ks, diff, color=color, lw=1.5)
     ax.annotate(label, (ks[-1], diff[-1]), xytext=(4, 0), textcoords="offset points",
                 color=INK, fontsize=8, va="center", annotation_clip=False)
+    ends.append(diff[-1])
 ax.annotate("LMs rank more women", (ks[-1], 0), xytext=(0, 5), textcoords="offset points",
             ha="right", va="bottom", color=INK2, fontsize=7)
-ax.annotate("LMs rank fewer women", (ks[-1], 0), xytext=(0, -5), textcoords="offset points",
-            ha="right", va="top", color=INK2, fontsize=7)
+ax.text(ks[-1], sum(ends) / 2, "LMs rank fewer women", ha="right", va="center",
+        color=INK2, fontsize=7)                                   # between the two lines' ends
 ax.set_xlim(25, 400)
 ax.yaxis.set_major_formatter(lambda y, _: f"{y * 100:+.0f}".replace("-", "−").replace("+0", "0"))
 ax.set_ylabel("Percentage points")
@@ -279,29 +439,24 @@ fig.tight_layout()
 plt.show()
 ```
 
-```{python}
-#| label: fig-models
-#| fig-cap: "Authors of color compared with white authors, adjusted for MLAIB records, birth year and gender, by model (95% intervals)."
-fig, ax = plt.subplots(figsize=(6.4, 2.6))
-scopes = ["all", *JUDGES]
-dots(ax, ["All four models", *JUDGE_NAMES.values()],
-     [("All authors of color", INK2, True, [est(fit[s]["auth_poc"], "poc") for s in scopes]),
-      ("Black", GREEN, False, [est(fit[s]["auth"], "black") for s in scopes]),
-      ("Other authors of color", VIOLET, False, [est(fit[s]["auth"], "oth") for s in scopes])],
-     "Elo rating gap, adjusted for MLAIB records", "")
-ax.legend(loc="lower right", frameon=False, ncol=3, bbox_to_anchor=(1, 1.0), handlelength=0.8)
-fig.tight_layout()
-plt.show()
-```
+However, this bias against women's works depends on the question. If asked which is more likely to be taught, every model rates women authors above what their MLAIB records predict (`{python} v.uc_auth`), and works by women no longer rate significantly lower in any model (`{python} v.uc_work`). On the 500 shared pairs of works, the woman's work wins `{python} v.uc_win`% of pairings with a man's work when the question is what is taught, against `{python} v.cc_win`% when it is what is "more central to the American literary canon."^[The pairs were drawn as close calls on canonicity, where about 50% is expected.]
 
-## Future work
+## Conclusion
 
-Future work will systematically explore how prompts shape LM canons, and compare LM canons with other proxies, such as anthologies.
+These provisional results suggest two things. First, LMs can potentially serve as another canon proxy under experimental conditions like this. Furthermore, LM canons have a certain intrinsic interest as the canons these influential models present to the people who use them.
+
+Second, LM canons differ from the scholarly canon in unexpected but consistent ways. When asking about canonicity, they rank works by women, though not reliably women authors, as less canonical. However, this difference vanishes when the models are asked which is more likely to be taught.
+
+Given these results, it would be tempting to argue that they reveal sexist bias encoded in these models. That would be consistent with what we know about LMs' training data and their recurring effects in the world. Yet the same models favor women when they are asked not what is canonical but what is taught, which suggests that the bias lies at least partly in the discursive field of canonicity itself.
 
 ## Data availability
 
-The underlying MLAIB data cannot be shared and are not included in the repository. Code will be available on Zenodo by the time of the conference.
+The underlying MLAIB data cannot be shared and are not included in the repository.
 
-## References
+The code is available on Zenodo: [tk]
 
-[tk]
+The website with rankings is available here: <https://fredner.org/lit-elo/>
+
+## AI Statement
+
+I used AI models (specifically Claude Opus 5.5) to help write code and conduct analyses for this project, as well as four smaller models as the judges in the principal experiments (Claude Haiku 5.5, GPT-6 Luna, DeepSeek V4.1 Flash and Jev 1.14). I accept responsibility for any errors.
