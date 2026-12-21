@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## Project
 
 "Canon Wars": ranks American literary authors and works by canonicity using ELO ratings driven by LLM-judged head-to-head comparisons. Rankings are computed locally against a SQLite DB and published as a pre-rendered static site on GitHub Pages; the live site has no server.
@@ -64,11 +62,7 @@ The only database is local SQLite (`db.sqlite3`; dated manual backups go in giti
 
 Django tests (`tests/test_core.py`) use `django.test.TestCase`; pytest-django gives them a temporary test DB. Don't put tests back in `core/tests.py` — pytest won't collect them there.
 
-See "Repository Layout" in README.md for the directory map and the November 2026 reorganization.
-
 ## Architecture
-
-Django app with a single `core` app. `config/urls.py` delegates to `core.urls`, which registers all function-based views in `core/views.py`.
 
 - `core/models.py` — `Author`, `Work` (FK to Author), `LLMMatchup`. Author/Work carry two ELO fields: `elo_rating` (live matchup rating, default 1200) and `mlaib_elo` (prior: `1200 + slope·(ln count − mean ln count)` over the DB items (max count over a name's CSV rows: the CSV has homonyms), slope 350 Elo per e-fold or `--calibrate`d from the fit; counts follow a power law, so a linear scale left the prior flat). `seed_mlaib_elo` sets `elo_rating = mlaib_elo` for items with no published matchups; played items keep their Elo until `rebuild_ratings`. `LLMMatchup` stores one row per judgment (content type, item A/B PKs, winner, ELO before/after, model) and is the source of truth for history, comparison pages, and the diagnostics commands.
 - `core/models.py` (cont.) — `LLMMatchup.score_a` is the fractional result for A (mean P(A) over order-swapped votes; null for legacy binary rows, see `result_a`) and `votes` holds the raw per-vote records. `LLMBatch` tracks one OpenRouter batch (model × content type), including the pairing `manifest` needed to apply results later. `ItemRating` holds per-scope Elo, where a scope is `model:<openrouter slug>` or `maker:<maker>`.
@@ -78,7 +72,6 @@ Django app with a single `core` app. `config/urls.py` delegates to `core.urls`, 
 - `core/elo.py` — pure `expected()` / `update()`; K-factor and defaults in `core/constants.py`.
 - `core/views.py` — FBVs, and the only renderer for every page (`build_static` just requests them). Pagination is path-based (`…/page/N/`), never `?page=`, so pages can be frozen to flat files. Ranks are leaderboard positions (Elo ties broken by name/title, or by `item_id` within a scope).
 - `core/search_index.py` — `build_search_index()`, served as `/search-data.json` and written to the static build.
-- `templates/` — top-level (not inside `core/`).
 
 ### LLM matchups (`run_llm_elo`)
 
