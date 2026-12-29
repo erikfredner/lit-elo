@@ -19,8 +19,8 @@
       <thead>
         <tr>
           <th>Model</th>
-          <th>Maker</th>
-          <th class="num">Matches</th>
+          <th class="hide-sm">Maker</th>
+          <th class="num hide-sm">Matches</th>
           <th title="Mean |score − 0.5| × 2. 0 = always 50/50, 1 = always certain." class="num">Decisive</th>
           <th title="Share of pairings where both orderings pick the same winner." class="num">Consistent</th>
           <th title="Share of votes that pick whichever item was listed first. 50% = no position bias." class="num">Picks 1st</th>
@@ -30,9 +30,9 @@
       <tbody>
       {% for s in stats %}
         <tr>
-          <td>{{ s.label }}<br><span class="muted"><a href="{% url 'core:authors_lb_scoped' scope_key=s.key %}">authors</a> · <a href="{% url 'core:works_lb_scoped' scope_key=s.key %}">works</a></span></td>
-          <td>{{ s.maker }}</td>
-          <td class="num">{{ s.matchups }}</td>
+          <td>{{ s.label }}<br><span class="muted"><span class="show-sm">{{ s.maker }}<br></span><span class="nowrap"><a href="{% url 'core:authors_lb_scoped' scope_key=s.key %}">authors</a> · <a href="{% url 'core:works_lb_scoped' scope_key=s.key %}">works</a></span></span></td>
+          <td class="hide-sm">{{ s.maker }}</td>
+          <td class="num hide-sm">{{ s.matchups }}</td>
           <td class="num">{% if s.decisiveness != None %}{{ s.decisiveness|floatformat:2 }}{% else %}–{% endif %}</td>
           <td class="num">{% if s.order_consistency != None %}{% widthratio s.order_consistency 1 100 %}%{% else %}–{% endif %}</td>
           <td class="num">{% if s.first_rate != None %}{% widthratio s.first_rate 1 100 %}%{% else %}–{% endif %}</td>
@@ -48,7 +48,7 @@
     <div class="table-scroll" tabindex="0" role="region" aria-label="Pairwise agreement (scrolls sideways)">
     <table class="agreement">
       <thead>
-        <tr><td></td>{% for row in agreement_rows %}<th scope="col">{{ row.label }}</th>{% endfor %}</tr>
+        <tr><td></td>{% for row in agreement_rows %}<th scope="col"><span class="col-name">{{ row.label }}</span></th>{% endfor %}</tr>
       </thead>
       <tbody>
       {% for row in agreement_rows %}

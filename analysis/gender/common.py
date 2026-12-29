@@ -19,8 +19,9 @@ JUDGES = {
     "openai/gpt-6-luna": "luna",
     "deepseek/deepseek-v4.1-flash-1017": "deepseek",
     "typesafe/jev-1.14": "jev",
+    "google/gemini-decision-1": "gemini",
 }
-SCOPES = ["all", "haiku", "luna", "deepseek", "jev"]       # pooled + each judge (default prompt)
+SCOPES = ["all", *JUDGES.values()]       # pooled + each judge (default prompt)
 PROMPTS = ["jev", "jev@professor-retest", "jev@plain", "jev@literary-canon", "jev@american-literary-canon"]
 FORMS = ["novel", "short story", "prose", "poetry", "drama", "autobiography"]
 FIRST_YEAR = 1926   # earliest MLAIB year directory; "0000" and "1000" hold undated records

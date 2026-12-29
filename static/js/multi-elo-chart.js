@@ -192,7 +192,7 @@ function renderMultiEloChart(wrapperId, seriesData) {
     ctx.textBaseline = 'bottom';
     ctx.fillText('Matches', g.mLeft + g.plotW / 2, g.h - 2);
     ctx.save();
-    ctx.translate(12, g.mTop + g.plotH / 2);
+    ctx.translate(2, g.mTop + g.plotH / 2);  // left edge, clear of the tick labels
     ctx.rotate(-Math.PI / 2);
     ctx.textBaseline = 'top';
     ctx.fillText('Elo', 0, 0);

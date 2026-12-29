@@ -261,7 +261,7 @@ def authors(a, w):
               f"Jewish {co(r1, 'jew')}")
 
     print("\nPrompts (" + CTRL + " + group), on the authors each prompt's run played. university-course is a")
-    print("newer experiment on all four judges, so its rows are followed by the same judge's default prompt on")
+    print("newer experiment on every judge, so its rows are followed by the same judge's default prompt on")
     print("the same authors:")
     for s in prompt_scopes(d):
         x = played(d, s)
@@ -602,7 +602,7 @@ def movers(a, w):
 
     rhs = "bs(ln, df=5) + bs(birth, df=4)"
     print("\nWhere the judges disagree most about authors of color (each judge against MLAIB + birth):")
-    for x, y in [("deepseek", "jev"), ("luna", "haiku")]:
+    for x, y in [("deepseek", "jev"), ("luna", "haiku"), ("gemini", "jev")]:
         p = d[d.poc == 1].assign(diff=resid(d, x, rhs) - resid(d, y, rhs))
         p = p.sort_values("diff")
         print(f"  {x} above {y}: " + "; ".join(f"{n} {v:+.0f}" for n, v in p.tail(10)[["name", "diff"]].values[::-1]))

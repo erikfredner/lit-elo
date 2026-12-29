@@ -252,9 +252,10 @@ def judges(a, w, draws: int = 2000):
                   f"[{np.percentile(diff, 2.5):+.3f}, {np.percentile(diff, 97.5):+.3f}]")
     eff = np.array([base[j][1] for j in judges_])
     B = np.array([[x[j][1] for j in judges_] for x in boot])
-    C = np.array([[1, -1, 0, 0], [1, 0, -1, 0], [1, 0, 0, -1]])
+    k = len(judges_)
+    C = np.c_[np.ones(k - 1), -np.eye(k - 1)]          # the first judge against each of the others
     W = (C @ eff) @ np.linalg.solve(np.cov((B @ C.T).T), C @ eff)
-    print(f"All four judges share one gap: chi2(3)={W:.1f}, p={chi2.sf(W, 3):.2g}")
+    print(f"All {k} judges share one gap: chi2({k - 1})={W:.1f}, p={chi2.sf(W, k - 1):.2g}")
 
     print("\nWith genre-fiction, non-literary, poet and living flags (bs(ln) + bs(birth) + flags + fem):")
     for s in SCOPES:
@@ -402,7 +403,7 @@ def form(a, w):
     print("\nPaired differences (rating of x minus rating of y, regressed on the same terms; no MLAIB baseline needed):")
     pairs = [("jev@plain", "jev"), ("jev@literary-canon", "jev"), ("jev@american-literary-canon", "jev"),
              ("jev@professor-retest", "jev"), ("deepseek", "haiku"), ("deepseek", "luna"), ("haiku", "luna"),
-             ("jev", "luna")]
+             ("jev", "luna"), ("gemini", "jev"), ("gemini", "luna")]
     for x, y in pairs:
         r = ols(f"dd ~ {ctrl} + {shares}", d.assign(dd=d[f"r_{x}"] - d[f"r_{y}"]))
         print(f"  {x + ' - ' + y:36s} {_terms(r, ['s_poetry', 's_drama', 's_prose', 's_popular'])}")

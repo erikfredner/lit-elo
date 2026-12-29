@@ -9,7 +9,7 @@ from django.http import Http404, JsonResponse
 from .models import Author, Work, LLMMatchup
 from .constants import DEFAULT_ELO_RATING
 from . import rankings
-from .ratings import scope_from_key, scope_key as key_for_scope, scope_label
+from .ratings import scope_from_key, scope_key as key_for_scope
 from .search_index import build_search_index
 
 # Pages are frozen to flat files by build_static, so pagination lives in the
@@ -142,10 +142,11 @@ def _scoped_leaderboard_context(mode, scope, items, page_number, overall_ranks):
         obj.overall_rank = overall_ranks.get(obj.pk)
     _annotate_intervals(page_obj)
     noun = "Authors" if mode == "authors" else "Works"
+    nav = rankings.scope_nav(content_type, scope)
     return {
         "page_obj": page_obj,
         "title": f"{noun} by Canonicity",
-        "subtitle": f"According to {scope_label(scope)}",
+        "subtitle": f"According to {rankings.scope_title(scope, nav)}",
         "mode": mode,
         "scoped": True,
         "fitted": bool(items and items[0].fit),
@@ -154,7 +155,7 @@ def _scoped_leaderboard_context(mode, scope, items, page_number, overall_ranks):
             content_type=content_type, model_used__in=_scope_models(scope)).count(),
         "current_page": f"{mode}_lb",
         "page_url_prefix": reverse(f'core:{mode}_lb_scoped', kwargs={'scope_key': key_for_scope(scope)}) + 'page/',
-        **rankings.scope_nav(content_type, scope),
+        **nav,
     }
 
 

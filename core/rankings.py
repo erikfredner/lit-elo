@@ -47,11 +47,27 @@ def available_scopes(content_type: str) -> list[dict]:
 def scope_nav(content_type: str, current_scope: str | None) -> dict:
     """Context for the judge picker shown above leaderboards."""
     scopes = available_scopes(content_type)
+    makers = [s for s in scopes if s["kind"] == "maker"]
+    models = [s for s in scopes if s["kind"] == "model"]
+    for s in makers:
+        own = [m["scope"] for m in models if m["maker"] == s["maker"]]
+        # A maker's only model has the same leaderboard as the maker.
+        s["only_model"] = own[0] if len(own) == 1 else None
     return {
-        "scope_makers": [s for s in scopes if s["kind"] == "maker"],
-        "scope_models": [s for s in scopes if s["kind"] == "model"],
+        "scope_makers": makers,
+        "scope_models": models,
         "current_scope": current_scope,
+        "models_repeat_makers": all(s["only_model"] for s in makers),
     }
+
+
+def scope_title(scope: str, nav: dict) -> str:
+    """A scope's name with its maker, e.g. "d1.3 (Liquid AI)"; a maker with several models is just its name."""
+    if scope.startswith("maker:"):
+        scope = next((s["only_model"] for s in nav["scope_makers"] if s["scope"] == scope), None) or scope
+    if scope.startswith("maker:"):
+        return scope_label(scope)
+    return f"{scope_label(scope)} ({maker_label(model_maker(scope.partition(':')[2]))})"
 
 
 Z95 = 1.96

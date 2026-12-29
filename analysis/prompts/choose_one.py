@@ -23,9 +23,10 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path.cwd()
+sys.path.insert(0, str(ROOT))
+from analysis.gender.common import JUDGES  # noqa: E402
+
 ELO_SCALE = 400 / np.log(10)
-JUDGES = {"anthropic/claude-haiku-5.5": "haiku", "openai/gpt-6-luna": "luna",
-          "deepseek/deepseek-v4.1-flash-1017": "deepseek", "typesafe/jev-1.14": "jev"}
 PROMPTS = sys.argv[1:] or ["choose-one", "professor-choose-one"]
 
 con = sqlite3.connect(f"file:{ROOT / 'db.sqlite3'}?mode=ro", uri=True)

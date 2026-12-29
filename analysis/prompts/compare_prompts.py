@@ -9,8 +9,8 @@ and professor-random pilots are left out; see choose_one.py):
            paper's baseline, common.counts_since), with a 95% bootstrap interval
   d_prof   rho minus the same judge's professor rho on the same resample, with its interval
   rho_all  the same correlation against all-years MLAIB counts, for comparison
-Authors are resampled one by one; works by author (an author's works go together). The pooled four-judge
-professor fit, which the paper quotes, is listed last for reference; it pools four judges' games, so its rho
+Authors are resampled one by one; works by author (an author's works go together). The pooled professor
+fit, which the paper quotes, is listed last for reference; it pools every judge's games, so its rho
 is not comparable with a single judge's. Jev's alternative prompts replay the professor pairings; the
 university-course runs drew their own, fewer pairings. Every run sent the answer field "more_canonical".
 
@@ -28,9 +28,10 @@ from scipy.stats import rankdata
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from analysis.gender.common import JUDGES as SLUGS  # noqa: E402
 from analysis.gender.common import counts_since, load  # noqa: E402
 
-JUDGES = ["haiku", "luna", "deepseek", "jev"]
+JUDGES = list(SLUGS.values())
 PROMPTS = ["professor", "professor-retest", "plain", "literary-canon", "american-literary-canon",
            "university-course"]
 

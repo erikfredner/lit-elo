@@ -73,6 +73,8 @@ _MAKER_LABELS = {
     "x-ai": "xAI",
     "moonshotai": "Moonshot",
     "typesafe": "TypeSafe",
+    "microsoft": "Microsoft",
+    "liquid": "Liquid AI",
 }
 
 

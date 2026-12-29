@@ -353,6 +353,22 @@ class ScopedViewTests(TestCase):
         r = self.client.get(reverse("core:authors_lb_scoped", kwargs={"scope_key": "maker-anthropic"}))
         assert r.status_code == 200
 
+    def test_picker_drops_the_model_row_on_phones_only_while_it_repeats_the_makers(self):
+        maker = reverse("core:authors_lb_scoped", kwargs={"scope_key": "maker-anthropic"})
+        model = reverse("core:authors_lb_scoped", kwargs={"scope_key": "model-anthropic--claude-sonnet-5.5"})
+        for url in (maker, model):  # one model: both pages are the same leaderboard, and say so
+            r = self.client.get(url)
+            self.assertContains(r, "scope-models hide-sm")
+            self.assertContains(r, "According to claude-sonnet-5.5 (Anthropic)")
+            self.assertContains(r, f'<a href="{maker}" class="current">Anthropic</a>', html=True)
+        book = RatingBook("author", {self.a.pk: self.a, self.b.pk: self.b})
+        book.apply(self.a.pk, self.b.pk, 1.0, "anthropic/claude-haiku-5.5")
+        book.save()
+        r = self.client.get(maker)
+        self.assertNotContains(r, "scope-models hide-sm")
+        self.assertContains(r, "According to Anthropic<")
+        self.assertNotContains(self.client.get(model), f'<a href="{maker}" class="current">Anthropic</a>', html=True)
+
     def test_unknown_scope_404(self):
         r = self.client.get(reverse("core:authors_lb_scoped", kwargs={"scope_key": "model-nobody--x"}))
         assert r.status_code == 404

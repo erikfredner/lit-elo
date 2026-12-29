@@ -68,8 +68,10 @@
             both times, that item wins. If its answer changes with the order, the
             pairing counts as a draw.</p>
         <p>This process can be repeated many times using many different
-            comparisons for a trivial cost. Through OpenRouter’s batch API, about
-            270,000 such judgments from four models cost about $10.50. They could
+            comparisons for a trivial cost. Through OpenRouter, partly via its
+            batch API, about 542,000 such judgments from eight models cost about
+            $12.90; Mistral’s model and the four decision models described below
+            have no batch API, so they answer one question at a time. They could
             run for even less by using local LMs.</p>
         <h3 id="why-professor-of-american-literatures">Why “professor of
             American literatures?”</h3>
@@ -95,19 +97,29 @@
             alongside writers as widely read as <a href="https://en.wikipedia.org/wiki/Ta-Nehisi_Coates">Ta-Nehisi
                 Coates</a> and <a href="https://en.wikipedia.org/wiki/Sharon_Olds">Sharon Olds</a>,
             all of whom have 38 or 39 records.</p>
-        <h2 id="judges">Four judges</h2>
+        <h2 id="judges">Eight judges</h2>
         <p>Any single LM’s judgments reflect its own training data and quirks.
-            So rather than rely on one model, I ask four models from four makers
+            So rather than rely on one model, I ask eight models from eight makers
             to judge the same pairings independently: Anthropic’s
             <code>claude-haiku-5.5</code>, OpenAI’s <code>gpt-6-luna</code>,
-            DeepSeek’s <code>deepseek-v4.1-flash</code>, and TypeSafe’s
-            <code>jev-1.14</code>. The first three are small, inexpensive chat
-            models. Jev is a different kind of model: it does not write text at
-            all, but answers typed questions about a situation it is given. It
-            receives the same prompt as its instructions and chooses between the
-            same two options.</p>
+            DeepSeek’s <code>deepseek-v4.1-flash</code>, Mistral’s
+            <code>mistral-5-nano</code>, TypeSafe’s <code>jev-1.14</code>,
+            Google’s <code>gemini-decision-1</code>, Microsoft’s
+            <code>microsoft-decision-1.1</code>, and Liquid AI’s
+            <code>d1.3</code>.
+            The first four are small, inexpensive chat models. The other four
+            are a different kind of model, decision models: they do not
+            write text at all, but answer typed questions about a situation they
+            are given. Each receives the same prompt as its instructions and
+            chooses between the same two options.</p>
+        <p>Gemini picks whichever option is listed first more often than the
+            other judges do, but because every pairing is asked in both orders,
+            those votes cancel into draws rather than tilting the ratings.
+            Google’s content filter refused every request involving Carl Van
+            Vechten’s <em>Nigger Heaven</em>, so Gemini’s verdicts on that novel
+            are incomplete.</p>
         <p>Because every judge sees the same pairings, their verdicts can be
-            compared directly. The main leaderboards pool all four judges’
+            compared directly. The main leaderboards pool all eight judges’
             comparisons. Each model also has its own leaderboard, reached from the
             links above each leaderboard, and each author and work page shows where
             every model ranks it. The <a href="{% url 'core:judges' %}">Judges</a>
@@ -133,7 +145,7 @@
             the line charts that show the history of the entity’s Elo ranking. The
             left side represents their implicit Elo ranking based on <em>MLAIB</em>
             records, whereas the right side shows their relative position after
-            simulated comparisons by all four judges.</p>
+            simulated comparisons by all eight judges.</p>
         <p>The leaderboards and each author and work page also show this
             starting point as a rank: the <em>MLAIB</em> rank orders items by their
             record counts, and <em>Change</em> is the number of places an item has
@@ -173,7 +185,7 @@
             has a chance of containing a hallucination. In this case, that would
             require the model to choose the “wrong” integer in its output (e.g.,
             selecting Harte over Morrison). Asking each question in both orders,
-            and of four models rather than one, helps distinguish such noise from
+            and of eight models rather than one, helps distinguish such noise from
             the models’ considered views.</p>
         <p>Over a large number of iterations, Elo scores change less because
             authors and works have been compared to one another and to similarly

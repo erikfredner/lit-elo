@@ -4,13 +4,14 @@
     <span class="scope-label">Judge:</span>
     {% if mode == 'works' %}
       <a href="{% url 'core:works_lb' %}" {% if not current_scope %}class="current"{% endif %}>All models</a>
-      {% for s in scope_makers %}<a href="{% url 'core:works_lb_scoped' scope_key=s.key %}" {% if current_scope == s.scope %}class="current"{% endif %}>{{ s.label }}</a>{% endfor %}
+      {% for s in scope_makers %}<a href="{% url 'core:works_lb_scoped' scope_key=s.key %}" {% if current_scope and current_scope == s.scope or current_scope and current_scope == s.only_model %}class="current"{% endif %}>{{ s.label }}</a>{% endfor %}
     {% else %}
       <a href="{% url 'core:authors_lb' %}" {% if not current_scope %}class="current"{% endif %}>All models</a>
-      {% for s in scope_makers %}<a href="{% url 'core:authors_lb_scoped' scope_key=s.key %}" {% if current_scope == s.scope %}class="current"{% endif %}>{{ s.label }}</a>{% endfor %}
+      {% for s in scope_makers %}<a href="{% url 'core:authors_lb_scoped' scope_key=s.key %}" {% if current_scope and current_scope == s.scope or current_scope and current_scope == s.only_model %}class="current"{% endif %}>{{ s.label }}</a>{% endfor %}
     {% endif %}
   </div>
-  <div class="scope-row scope-models">
+  {# On phones this row is dropped while it only repeats the one above #}
+  <div class="scope-row scope-models{% if models_repeat_makers %} hide-sm{% endif %}">
     <span class="scope-label">Model:</span>
     {% for s in scope_models %}
       {% if mode == 'works' %}<a href="{% url 'core:works_lb_scoped' scope_key=s.key %}" {% if current_scope == s.scope %}class="current"{% endif %}>{{ s.label }}</a>{% else %}<a href="{% url 'core:authors_lb_scoped' scope_key=s.key %}" {% if current_scope == s.scope %}class="current"{% endif %}>{{ s.label }}</a>{% endif %}

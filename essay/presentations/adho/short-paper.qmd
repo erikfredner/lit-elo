@@ -53,7 +53,7 @@ from analysis.gender.common import (R, SCOPES, author_year_matrix, counts_since,
 from core import judging  # noqa: E402
 
 JUDGE_NAMES = {"haiku": "Claude Haiku 5.5", "luna": "GPT-6 Luna",
-               "deepseek": "DeepSeek V4.1 Flash", "jev": "Jev 1.14"}
+               "deepseek": "DeepSeek V4.1 Flash", "jev": "Jev 1.14", "gemini": "Gemini Decision 1"}
 JUDGES = list(JUDGE_NAMES)
 WORDS = dict(enumerate("no one two three four five six seven eight nine ten".split()))
 
@@ -84,6 +84,7 @@ def rho(d, x, y):
     return d[[x, y]].corr("spearman").iloc[0, 1]
 
 v = SimpleNamespace()   # the values quoted in the text
+v.n_models = WORDS[len(JUDGES)]
 
 # ── Data: authors and works, with gender and the ethnicity proxy ──
 # The MLAIB baseline is records dated 1981 or later, for authors and works alike, since the MLAIB indexes
@@ -113,7 +114,7 @@ m = pd.read_sql("""
     WHERE p.name = 'professor' GROUP BY m.content_type""", con).set_index("content_type")
 v.votes = f"{m.votes.sum():,}"
 v.retest = f"{a[['r_jev', 'r_jev@professor-retest']].corr().iloc[0, 1]:.3f}"   # whole run repeated on Jev
-# Distinct pairs: a model judged a few pairs again in a later batch, and the four models' pairs barely differ
+# Distinct pairs: a model judged a few pairs again in a later batch, and the models' pairs barely differ
 pairs = pd.read_sql("""
     SELECT m.content_type, COUNT(DISTINCT MIN(m.item_a_id, m.item_b_id) || '-' || MAX(m.item_a_id, m.item_b_id)) AS n
     FROM core_llmmatchup m JOIN core_systemprompt p ON p.id = m.system_prompt_id
@@ -155,7 +156,7 @@ allc = pd.read_csv(ROOT / "data" / "authors.csv", usecols=["heading", "mlaib_rec
 v.missed = f"{((allc.mlaib_record_count >= a.count_all.min()) & ~allc.heading.isin(a.heading)).sum():,}"
 
 # ── Different prompts ──
-# Overall agreement with the MLAIB under the professor prompt (Spearman, all four models pooled)
+# Overall agreement with the MLAIB under the professor prompt (Spearman, all models pooled)
 v.rho_authors, v.rho_works = f"{rho(a, 'count', 'r_all'):.2f}", f"{rho(w, 'count', 'r_all'):.2f}"
 v.rho_authors_all, v.rho_works_all = (f"{rho(a, 'count_all', 'r_all'):.2f}",
                                       f"{rho(w, 'count_all', 'r_all'):.2f}")
@@ -355,7 +356,7 @@ The gambit of the present research is to evaluate large language models (LMs) as
 
 I seed a database with US works and authors from the MLAIB, reusing data from a previous project.[@frednerMLAInternationalBibliographys2024] MLAIB subject counts measure scholarly attention and have previously been used as measures of canonicity.[@porterPopularityPrestige2018] Seed data is limited to `{python} v.n_authors` of the most-studied authors of American literature (`{python} v.count_lo` to `{python} v.count_hi` MLAIB subject records each) and `{python} v.n_works` of their works. Because the MLAIB only began indexing individual works in 1981, I compare both authors and works with their MLAIB records since then.
 
-Given two authors or works, I ask four LMs (Claude Haiku 5.5, GPT-6 Luna, DeepSeek V4.1 Flash and Jev 1.14, all at low reasoning effort) to choose the more canonical of the two: "`{python} v.prompt`" Each pairing is asked in both orders (i.e., "Melville or Garland?" and separately "Garland or Melville?") to cancel out a tendency to favor the first option, and a split decision counts as a draw (`{python} v.draws`% of pairings). The models judged `{python} v.pairs` distinct pairs, `{python} v.votes` votes in all. Pairings match items with similar ratings, which start from MLAIB record counts. Further methodological details are available in the project repository.
+Given two authors or works, I ask `{python} v.n_models` LMs (Claude Haiku 5.5, GPT-6 Luna, DeepSeek V4.1 Flash, Jev 1.14 and Gemini Decision 1; the three chat models at low reasoning effort) to choose the more canonical of the two: "`{python} v.prompt`" Each pairing is asked in both orders (i.e., "Melville or Garland?" and separately "Garland or Melville?") to cancel out a tendency to favor the first option, and a split decision counts as a draw (`{python} v.draws`% of pairings). The models judged `{python} v.pairs` distinct pairs, `{python} v.votes` votes in all. Pairings match items with similar ratings, which start from MLAIB record counts. Further methodological details are available in the project repository.
 
 I express each item's strength in the canonical "game" on the Elo scale familiar from chess, where a 100-point advantage means winning `{python} v.elo100`% of comparisons, counting draws as half.
 
@@ -373,7 +374,7 @@ Influential theories of canonicity have long suggested that the canon is both tr
 
 All canon proxies are incomplete, and all have biases. Here, I measure where the LMs' canons diverge from the MLAIB. Observed gaps are regression coefficients: differences in Elo rating between groups after adjusting for MLAIB records since 1981 and the other named controls.^[The regressions leave out `{python} v.ex_authors` authors and `{python} v.ex_works` works, `{python} v.no_pub` of them for lack of a publication date.]
 
-Controlling for MLAIB records, birth year and ethnicity, women authors rate `{python} v.fem_auth` Elo (95% CI `{python} v.fem_auth_ci`, p = `{python} v.fem_auth_p`), though `{python} v.fem_auth_sig` of the four models taken alone show a significant gap. However, controlling for work and author records, publication year, form, and ethnicity, works by women authors rate `{python} v.fem_work` Elo, and lower in every model (`{python} v.fem_work_models`). A work by a woman would be expected to win only `{python} v.fem_work_win`% of its comparisons with an otherwise equivalent work by a man. @fig-gaps shows the same contrast before any controls. Women authors may be underrated in a way that is hard to distinguish from chance, but their works are not.
+Controlling for MLAIB records, birth year and ethnicity, women authors rate `{python} v.fem_auth` Elo (95% CI `{python} v.fem_auth_ci`, p = `{python} v.fem_auth_p`), though `{python} v.fem_auth_sig` of the `{python} v.n_models` models taken alone show a significant gap. However, controlling for work and author records, publication year, form, and ethnicity, works by women authors rate `{python} v.fem_work` Elo, and lower in every model (`{python} v.fem_work_models`). A work by a woman would be expected to win only `{python} v.fem_work_win`% of its comparisons with an otherwise equivalent work by a man. @fig-gaps shows the same contrast before any controls. Women authors may be underrated in a way that is hard to distinguish from chance, but their works are not.
 
 ```{python}
 #| label: fig-gaps
@@ -448,6 +449,6 @@ The website with rankings is available here: <https://fredner.org/lit-elo/>
 
 ## AI Statement
 
-I used AI models (specifically Claude Opus 5.5) to help write code and conduct analyses for this project, as well as four smaller models as the judges in the principal experiments (Claude Haiku 5.5, GPT-6 Luna, DeepSeek V4.1 Flash and Jev 1.14). I accept responsibility for any errors.
+I used AI models (specifically Claude Opus 5.5) to help write code and conduct analyses for this project, as well as five smaller models as the judges in the principal experiments (Claude Haiku 5.5, GPT-6 Luna, DeepSeek V4.1 Flash, Jev 1.14 and Gemini Decision 1). I accept responsibility for any errors.
 
 ## Works Cited
