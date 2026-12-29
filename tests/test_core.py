@@ -11,6 +11,7 @@ from django.core.management import call_command
 from django.test import TestCase, Client
 from django.urls import reverse
 
+from core import bt, rankings
 from core.management.commands.seed_mlaib_elo import ELO_PER_LN_COUNT
 from core.models import Author, Work, LLMMatchup
 
@@ -108,6 +109,75 @@ class PathPaginationTestCase(TestCase):
         author = Author.objects.get(name="Author 050")
         response = self.client.get(reverse('core:author_detail', kwargs={'pk': author.pk}))
         self.assertEqual(response.context['rank'], 51)
+
+
+class JudgeReportTestCase(TestCase):
+    def setUp(self):
+        self.a, self.b, self.c = (Author.objects.create(name=f"Author {x}").pk for x in "ABC")
+
+    def judge(self, model, a, b, p_ab, p_ba):
+        """One matchup with a vote in each order; p_ab and p_ba are P(A wins) in each."""
+        score = (p_ab + p_ba) / 2
+        return LLMMatchup.objects.create(
+            content_type="author", item_a_id=a, item_b_id=b, winner="A" if score >= 0.5 else "B",
+            elo_a_before=1200, elo_b_before=1200, elo_a_after=1200, elo_b_after=1200,
+            model_used=model, score_a=score, votes=[
+                {"order": "AB", "verdict": 1 if p_ab >= 0.5 else 2, "p_a": p_ab},
+                {"order": "BA", "verdict": 2 if p_ba >= 0.5 else 1, "p_a": p_ba},
+            ])
+
+    def test_no_judgments(self):
+        self.assertEqual(rankings.judge_report(), ([], []))
+        self.assertContains(self.client.get(reverse('core:judges')), "No batch judgments yet")
+
+    def test_statistics(self):
+        self.judge("x/one", self.a, self.b, 1.0, 1.0)
+        self.judge("x/one", self.a, self.c, 1.0, 0.0)   # always the first shown: a split
+        self.judge("x/one", self.b, self.c, 0.0, 0.0)
+        self.judge("y/two", self.a, self.b, 1.0, 1.0)
+        self.judge("y/two", self.a, self.c, 1.0, 1.0)
+        self.judge("y/two", self.b, self.c, 1.0, 1.0)
+        (one, two), matrix = rankings.judge_report()
+        self.assertEqual((one["model"], one["matchups"]), ("x/one", 3))
+        self.assertAlmostEqual(one["decisiveness"], 2 / 3)
+        self.assertAlmostEqual(one["order_consistency"], 2 / 3)
+        self.assertAlmostEqual(one["first_rate"], 4 / 6)
+        self.assertEqual(two["order_consistency"], 1)
+        # Splits don't count towards consensus, but do towards pairwise agreement.
+        self.assertEqual(one["consensus_agreement"], 0.5)
+        self.assertEqual(two["consensus_agreement"], 0.5)
+        self.assertEqual(matrix, [[None, 1 / 3], [1 / 3, None]])
+
+    def test_kept_until_matchups_change(self):
+        self.judge("x/one", self.a, self.b, 1.0, 1.0)
+        first = rankings.judge_report()
+        with self.assertNumQueries(2):  # only what tells whether anything changed
+            self.assertIs(rankings.judge_report(), first)
+        extra = self.judge("x/one", self.a, self.c, 1.0, 1.0)
+        self.assertEqual(rankings.judge_report()[0][0]["matchups"], 2)
+        extra.delete()
+        self.assertEqual(rankings.judge_report()[0][0]["matchups"], 1)
+
+
+class FittedLeaderboardTestCase(TestCase):
+    def test_comparison_counts(self):
+        a, b, c = (Author.objects.create(name=f"Author {x}") for x in "ABC")
+        for x, y in ((a, b), (a, b), (a, c)):
+            LLMMatchup.objects.create(
+                content_type="author", item_a_id=x.pk, item_b_id=y.pk, winner="A",
+                elo_a_before=1200, elo_b_before=1200, elo_a_after=1210, elo_b_after=1190, model_used="x/one")
+        key = {'scope_key': 'model-x--one'}
+
+        def counts(response):
+            return response.context["total_comparisons"], {o.pk: o.comp_count for o in response.context["page_obj"]}
+
+        unfitted = counts(self.client.get(reverse('core:authors_lb')))
+        self.assertEqual(unfitted, (3, {a.pk: 3, b.pk: 2, c.pk: 1}))
+        bt.refit("author")
+        self.assertEqual(counts(self.client.get(reverse('core:authors_lb'))), unfitted)
+        scoped = self.client.get(reverse('core:authors_lb_scoped', kwargs=key))
+        self.assertEqual(counts(scoped), unfitted)
+        self.assertEqual([o.overall_rank for o in scoped.context["page_obj"]], [1, 2, 3])
 
 
 class BuildStaticTestCase(TestCase):

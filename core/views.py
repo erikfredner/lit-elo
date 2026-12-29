@@ -198,12 +198,15 @@ def _leaderboard_context(mode, scope, tier, page) -> dict:
 def overall_leaderboard(request, mode, tier=None, page=1):
     ctx = _leaderboard_context(mode, None, tier, page)
     content_type = rankings.content_type_for(mode)
-    counts = _matchup_counts(content_type, [obj.pk for obj in ctx["page_obj"]])
+    counts = {} if ctx["fitted"] else _matchup_counts(content_type, [obj.pk for obj in ctx["page_obj"]])
     for obj in ctx["page_obj"]:
-        obj.comp_count = counts.get(obj.pk, 0)
+        obj.comp_count = obj.fit.games if obj.fit else counts.get(obj.pk, 0)
         obj.display_elo = obj.elo_rating
-    if not tier:  # slow to count, and tier pages don't show it
-        ctx["total_comparisons"] = LLMMatchup.objects.filter(content_type=content_type).count()
+    if not tier:  # tier pages don't show it
+        total = rankings.fitted_comparisons(content_type)
+        if total is None:
+            total = LLMMatchup.objects.filter(content_type=content_type).count()
+        ctx["total_comparisons"] = total
     return render(request, "leaderboard.html", ctx)
 
 
@@ -211,7 +214,9 @@ def scoped_leaderboard(request, mode, scope_key, tier=None, page=1):
     scope = _scope_or_404(scope_key)
     ctx = _leaderboard_context(mode, scope, tier, page)
     content_type = rankings.content_type_for(mode)
-    overall = {obj.pk: i for i, obj in enumerate(rankings.fitted_ranking(content_type), start=1)}
+    fits = rankings.fit_map(content_type, pks=[obj.pk for obj in ctx["page_obj"]])
+    overall = {pk: fit.rank for pk, fit in fits.items()} or {
+        obj.pk: i for i, obj in enumerate(rankings.fitted_ranking(content_type), start=1)}
     for obj in ctx["page_obj"]:
         obj.comp_count = obj.fit.games if obj.fit else obj.scope_games
         obj.display_elo = getattr(obj, 'scope_elo', None)
@@ -221,8 +226,11 @@ def scoped_leaderboard(request, mode, scope_key, tier=None, page=1):
         "scoped": True,
     }
     if not tier:
-        ctx["total_comparisons"] = LLMMatchup.objects.filter(
-            content_type=content_type, model_used__in=_scope_models(scope)).count()
+        total = rankings.fitted_comparisons(content_type, scope)
+        if total is None:
+            total = LLMMatchup.objects.filter(
+                content_type=content_type, model_used__in=_scope_models(scope)).count()
+        ctx["total_comparisons"] = total
     return render(request, "leaderboard.html", ctx)
 
 
@@ -271,9 +279,7 @@ def _scope_models(scope: str) -> list[str]:
 
 
 def judges(request):
-    stats = rankings.judge_stats()
-    models = [s["model"] for s in stats]
-    matrix = rankings.pairwise_agreement(models)
+    stats, matrix = rankings.judge_report()
     return render(request, "judges.html", {
         "stats": stats,
         "agreement_rows": [

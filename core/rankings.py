@@ -8,13 +8,15 @@ fall back to Elo order, and ``obj.fit`` is None.
 
 from __future__ import annotations
 
-from collections import defaultdict
-from itertools import combinations
+import json
+from functools import lru_cache
 
-from django.db.models import Count, Q
+import numpy as np
+from django.db.models import Count, Max, Q, Sum, TextField
+from django.db.models.functions import Cast
 
 from . import tiers
-from .models import Author, FittedRating, ItemRating, LLMMatchup, Work
+from .models import Author, FittedRating, ItemRating, LLMMatchup, SystemPrompt, Work
 from .ratings import is_variant_scope, maker_label, model_maker, scope_key, scope_label
 
 
@@ -214,91 +216,108 @@ def item_scope_ratings(content_type: str, pk: int) -> list[dict]:
     return [d for d in out if d["kind"] == "model"]
 
 
-def judge_stats() -> list[dict]:
-    """Per-model diagnostics over matchups that carry vote records.
+def fitted_comparisons(content_type: str, scope: str = "all") -> int | None:
+    """Number of comparisons behind a scope's fit, or None if it has no fit.
+
+    Each comparison is one game for both of its items, so the fit's game counts
+    give the total without counting the matchups themselves (much slower).
+    """
+    games = FittedRating.objects.filter(content_type=content_type, scope=scope).aggregate(n=Sum("games"))["n"]
+    return None if games is None else games // 2
+
+
+def judge_report() -> tuple[list[dict], list[list[float | None]]]:
+    """Per-model diagnostics, and the matrix of pairwise agreement in the same order.
+
+    Reading every judgment takes most of a second, so the result is kept until
+    matchups are added or removed or the default prompt changes. A matchup's
+    votes and score never change once saved.
+    """
+    return _judge_report((
+        SystemPrompt.objects.filter(is_default=True).values_list("pk", flat=True).first(),
+        *LLMMatchup.all_objects.aggregate(n=Count("id"), last=Max("id"), at=Max("created_at")).values(),
+    ))
+
+
+def _summarize_votes(votes: list[dict]) -> tuple[int, int, int, int]:
+    """(votes, votes for the item shown first, 1 if both orders were asked, 1 if both picked the same item)."""
+    first = sum(v["verdict"] == 1 for v in votes)
+    ab = next((v["p_a"] for v in votes if v["order"] == "AB"), None)
+    ba = next((v["p_a"] for v in votes if v["order"] == "BA"), None)
+    both = ab is not None and ba is not None
+    return len(votes), first, both, both and (ab >= 0.5) == (ba >= 0.5)
+
+
+@lru_cache(maxsize=1)
+def _judge_report(state: tuple) -> tuple[list[dict], list[list[float | None]]]:
+    """``judge_report`` over matchups that carry vote records; ``state`` only keys the cache.
 
     * decisiveness: mean |score − 0.5| × 2 (0 = always 50/50, 1 = always certain)
     * first-position rate: share of votes picking whichever item was shown first
     * order consistency: share of pairings whose AB and BA votes pick the same item
     * consensus agreement: share of shared pairings where the model's winner
       matches the mean score of the *other* models on that pairing
+    * pairwise agreement: share of shared pairings on which two models picked
+      the same winner
     """
-    matchups = list(
-        LLMMatchup.objects.filter(votes__isnull=False).values(
-            "content_type", "item_a_id", "item_b_id", "model_used", "score_a", "votes"
-        )
+    rows = (
+        LLMMatchup.objects.filter(votes__isnull=False)
+        # As text: most vote records repeat, so each distinct one is parsed once.
+        .annotate(votes_text=Cast("votes", TextField()))
+        .values_list("content_type", "item_a_id", "item_b_id", "model_used", "score_a", "votes_text")
     )
-    by_model: dict[str, list[dict]] = defaultdict(list)
-    by_pair: dict[tuple, dict[str, float]] = defaultdict(dict)
-    for m in matchups:
-        by_model[m["model_used"]].append(m)
-        key = (m["content_type"], m["item_a_id"], m["item_b_id"])
-        by_pair[key][m["model_used"]] = m["score_a"]
+    models: dict[str, int] = {}
+    pairs: dict[tuple, int] = {}
+    summaries: dict[str, tuple] = {}
+    model_ix, pair_ix, score, votes = [], [], [], []
+    for content_type, a, b, model, score_a, text in rows.iterator(chunk_size=10_000):
+        if text not in summaries:
+            summaries[text] = _summarize_votes(json.loads(text))
+        model_ix.append(models.setdefault(model, len(models)))
+        pair_ix.append(pairs.setdefault((content_type, a, b), len(pairs)))
+        score.append(score_a)
+        votes.append(summaries[text])
+    if not models:
+        return [], []
+    model_ix, pair_ix = np.array(model_ix), np.array(pair_ix)
+    score, votes = np.array(score, dtype=float), np.array(votes, dtype=int)
+
+    # One row per pairing, one column per model; NaN where the model didn't judge it.
+    # A model that judged a pairing more than once is represented by its last score.
+    by_pair = np.full((len(pairs), len(models)), np.nan)
+    by_pair[pair_ix, model_ix] = score
+    judged = ~np.isnan(by_pair)
+
+    def share(part, whole):
+        return float(part / whole) if whole else None
 
     stats = []
-    for model, ms in by_model.items():
-        votes = [v for m in ms for v in m["votes"]]
-        first = sum(1 for v in votes if v["verdict"] == 1)
-        consistent = total_pairs = 0
-        for m in ms:
-            ab = [v for v in m["votes"] if v["order"] == "AB"]
-            ba = [v for v in m["votes"] if v["order"] == "BA"]
-            if ab and ba:
-                total_pairs += 1
-                if (ab[0]["p_a"] >= 0.5) == (ba[0]["p_a"] >= 0.5):
-                    consistent += 1
-        agree = shared = 0
-        for m in ms:
-            key = (m["content_type"], m["item_a_id"], m["item_b_id"])
-            others = [s for k, s in by_pair[key].items() if k != model]
-            if not others:
-                continue
-            consensus = sum(others) / len(others)
-            if consensus == 0.5 or m["score_a"] == 0.5:
-                continue
-            shared += 1
-            agree += (m["score_a"] > 0.5) == (consensus > 0.5)
-        confs = [v["confidence"] for v in votes if v.get("confidence") is not None]
+    for model, j in models.items():
+        mine = model_ix == j
+        own, own_pairs = score[mine], pair_ix[mine]
+        n_votes, first, both, consistent = votes[mine].sum(axis=0)
+        others = np.delete(by_pair, j, axis=1)[own_pairs]
+        n_others = (~np.isnan(others)).sum(axis=1)
+        consensus = np.nansum(others, axis=1) / np.maximum(n_others, 1)
+        shared = (n_others > 0) & (consensus != 0.5) & (own != 0.5)
+        agree = shared & ((own > 0.5) == (consensus > 0.5))
         stats.append({
             "model": model,
             "label": scope_label(f"model:{model}"),
             "maker": maker_label(model_maker(model)),
             "key": scope_key(f"model:{model}"),
-            "matchups": len(ms),
-            "authors": sum(1 for m in ms if m["content_type"] == "author"),
-            "works": sum(1 for m in ms if m["content_type"] == "work"),
-            "votes": len(votes),
-            "decisiveness": sum(abs(m["score_a"] - 0.5) * 2 for m in ms) / len(ms) if ms else None,
-            "mean_confidence": sum(confs) / len(confs) if confs else None,
-            "first_rate": first / len(votes) if votes else None,
-            "order_consistency": consistent / total_pairs if total_pairs else None,
-            "consensus_agreement": agree / shared if shared else None,
+            "matchups": len(own),
+            "decisiveness": float(np.abs(own - 0.5).mean() * 2),
+            "first_rate": share(first, n_votes),
+            "order_consistency": share(consistent, both),
+            "consensus_agreement": share(agree.sum(), shared.sum()),
         })
     stats.sort(key=lambda s: (s["maker"], s["label"]))
-    return stats
 
+    def agreement(i, j):
+        both = judged[:, i] & judged[:, j]
+        same = (by_pair[both, i] > 0.5) == (by_pair[both, j] > 0.5)
+        return share(same.sum(), both.sum())
 
-def pairwise_agreement(models: list[str]) -> list[list[float | None]]:
-    """Matrix of winner agreement rates between models on shared pairings."""
-    rows = LLMMatchup.objects.filter(score_a__isnull=False).values_list(
-        "content_type", "item_a_id", "item_b_id", "model_used", "score_a"
-    )
-    by_pair: dict[tuple, dict[str, float]] = defaultdict(dict)
-    for ct, a, b, model, score in rows:
-        by_pair[(ct, a, b)][model] = score
-    idx = {m: i for i, m in enumerate(models)}
-    agree = [[0] * len(models) for _ in models]
-    total = [[0] * len(models) for _ in models]
-    for scores in by_pair.values():
-        for m1, m2 in combinations(sorted(scores), 2):
-            if m1 not in idx or m2 not in idx:
-                continue
-            i, j = idx[m1], idx[m2]
-            same = (scores[m1] > 0.5) == (scores[m2] > 0.5)
-            for x, y in ((i, j), (j, i)):
-                total[x][y] += 1
-                agree[x][y] += same
-    return [
-        [None if i == j or not total[i][j] else agree[i][j] / total[i][j] for j in range(len(models))]
-        for i in range(len(models))
-    ]
+    order = [models[s["model"]] for s in stats]
+    return stats, [[None if i == j else agreement(i, j) for j in order] for i in order]
