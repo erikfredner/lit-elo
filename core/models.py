@@ -243,7 +243,9 @@ class FittedRating(models.Model):
     ``all@<prompt>``: a prompt experiment's judges pooled, which has no
     ``ItemRating`` ladder. ``rating`` is on the Elo scale and
     ``se`` is its standard error in the same units. ``rank_lo``/``rank_hi``
-    bound the item's leaderboard position (95% of posterior draws). Rows are
+    bound the item's leaderboard position (95% of posterior draws). ``tier``
+    (1 = most canonical) groups items the scope's judges can't clearly tell
+    apart (``core.tiers``); null for prompt experiments. Rows are
     replaced wholesale by ``core.bt.refit``; only items with games appear.
     """
 
@@ -255,6 +257,7 @@ class FittedRating(models.Model):
     rank = models.PositiveIntegerField()
     rank_lo = models.PositiveIntegerField()
     rank_hi = models.PositiveIntegerField()
+    tier = models.PositiveSmallIntegerField(null=True, blank=True)
     games = models.PositiveIntegerField()
 
     class Meta:

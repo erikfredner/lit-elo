@@ -11,8 +11,9 @@ from __future__ import annotations
 from collections import defaultdict
 from itertools import combinations
 
-from django.db.models import Q
+from django.db.models import Count, Q
 
+from . import tiers
 from .models import Author, FittedRating, ItemRating, LLMMatchup, Work
 from .ratings import is_variant_scope, maker_label, model_maker, scope_key, scope_label
 
@@ -111,6 +112,25 @@ def fit_map(content_type: str, scope: str = "all", pks=None) -> dict[int, Fitted
     if pks is not None:
         qs = qs.filter(item_id__in=list(pks))
     return {f.item_id: f for f in qs}
+
+
+def tier_sizes(content_type: str, scope: str = "all") -> dict[int, int]:
+    """{tier: number of items} in one scope, tiers in order; empty if it hasn't been cut into tiers."""
+    return dict(
+        FittedRating.objects.filter(content_type=content_type, scope=scope, tier__isnull=False)
+        .values_list("tier").annotate(n=Count("id")).order_by("tier")
+    )
+
+
+def tier_mates(content_type: str, fit: FittedRating, size: int) -> tuple[list, list[int]]:
+    """(random sample, all pks) of the other items in ``fit``'s tier."""
+    pks = list(
+        FittedRating.objects.filter(content_type=content_type, scope=fit.scope, tier=fit.tier)
+        .exclude(item_id=fit.item_id).order_by("rank").values_list("item_id", flat=True)
+    )
+    chosen = tiers.sample(pks, size, seed=f"{content_type}:{fit.item_id}")
+    lookup = _items(content_type, chosen)
+    return [lookup[pk] for pk in chosen if pk in lookup], pks
 
 
 def mlaib_ranks(content_type: str) -> dict[int, int]:

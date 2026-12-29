@@ -26,6 +26,7 @@ from django.urls import reverse
 
 from core import rankings
 from core.models import Author, LLMMatchup, Work
+from core.ratings import scope_key
 from core.views import PAGE_SIZE
 
 
@@ -64,6 +65,17 @@ def site_urls() -> list[str]:
     for mode, model in (("authors", Author), ("works", Work)):
         paginated(reverse(f"core:{mode}_lb"), f"core:{mode}_lb_page", model.objects.count())
         content_type = rankings.content_type_for(mode)
+        nav = rankings.scope_nav(content_type, None)
+        # A maker with one model has that model's tiers, and pages link to the model's.
+        judges = [s["scope"] for s in nav["scope_makers"] + nav["scope_models"] if not s.get("only_model")]
+        for scope in [None, *judges]:
+            by, kw = ("_scoped", {"scope_key": scope_key(scope)}) if scope else ("", {})
+            urls.append(reverse(f"core:{mode}_tiers{by}", kwargs=kw))
+            for tier, count in rankings.tier_sizes(content_type, scope or "all").items():
+                paginated(
+                    reverse(f"core:{mode}_lb{by}_tier", kwargs={**kw, "tier": tier}),
+                    f"core:{mode}_lb{by}_tier_page", count, **kw, tier=tier,
+                )
         for sc in rankings.available_scopes(content_type):
             count = len(rankings.fitted_ranking(content_type, sc["scope"]))
             if not count:

@@ -16,7 +16,7 @@ from core import bt
 
 
 class Command(BaseCommand):
-    help = "Refit Bradley–Terry ratings and rank intervals for every scope."
+    help = "Refit Bradley–Terry ratings, rank intervals and tiers for every scope."
 
     def handle(self, *args, **opts):
         started = time.monotonic()

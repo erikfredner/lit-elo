@@ -180,6 +180,30 @@
             items are compared next: each pairing matches one of the
             least-compared items with an opponent of similar rating, where the
             outcome is least certain.</p>
+        <h3 id="tiers">Tiers</h3>
+        <p>Some authors are plainly more canonical than others, but many
+            cannot be told apart. The <a href="{% url 'core:authors_tiers' %}">tiers</a>
+            make both facts visible. Tier 1 is the most canonical. Each tier starts
+            with its highest-rated author or work and runs down the ranking until
+            it reaches one that is clearly less canonical than that leader: the fit
+            gives the leader at least a 95% chance of being the more canonical of the
+            two. That one starts the next tier. The verdicts decide how large each
+            tier is: small at the top, where a few names stand apart, and large in
+            the middle, where many sit close together.</p>
+        <p>Order within a tier means little. The edges are soft, too: the last
+            author in one tier and the first in the next may be nearly tied. But
+            authors two or more tiers apart are clearly different.</p>
+        <p>Each model has its own tiers, drawn from its verdicts alone. For all
+            models together, the question is whether a typical model would agree that
+            one author is more canonical than another, so the models’ disagreements
+            with one another count as uncertainty, along with the limited number of
+            comparisons. This keeps the combined tiers from claiming more precision
+            than the models share. So that tier numbers mean roughly the same thing
+            everywhere, each model’s ranking is divided into the same number of
+            tiers as the combined one, by asking for more than 95% certainty where a
+            model’s verdicts would support more tiers than that. A difference of one
+            tier between two models, or between a model and the combined tiers, still
+            means little; a difference of two or more is worth noticing.</p>
         <h3 id="convergence">Convergence</h3>
         <p>Due to the autoregressive properties of LMs, every generated response
             has a chance of containing a hallucination. In this case, that would

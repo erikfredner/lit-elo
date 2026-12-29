@@ -12,8 +12,10 @@
   <main id="main" tabindex="-1" class="leaderboard">
     <h1>{{ title }}</h1>
     {% include 'partials/scope_picker.html' %}
+    {% if tier %}{% include 'partials/tier_picker.html' %}{% endif %}
     {% if subtitle %}<p class="subtitle">{{ subtitle }}</p>{% endif %}
-    <p>{{ total_comparisons|intcomma }} total comparisons &middot; <em>Change</em> is places gained or lost since the starting rank from <em>MLAIB</em> record counts{% if fitted %} &middot; ratings are fitted to every comparison; the range is a 95% interval (<a href="{% url 'core:about' %}#uncertainty">how</a>){% endif %}</p>
+    {% if tier %}<p>{% if tier_count == 1 %}1 {{ mode|slice:':-1' }}, rank {{ tier_ranks.0 }}{% else %}{{ tier_count }} {{ mode }}, ranks {{ tier_ranks.0 }}&ndash;{{ tier_ranks.1 }}. {% if scoped %}This model’s{% else %}The models’{% endif %} verdicts don’t clearly place any of them below the first, {% if mode == 'works' %}<em>{{ tier_leader.title }}</em>{% else %}{{ tier_leader.name }}{% endif %}{% endif %} (<a href="{% url 'core:about' %}#tiers">how tiers are drawn</a>) &middot; <a href="{{ tiers_url }}#tier-{{ tier }}">random sample</a></p>{% endif %}
+    <p>{% if not tier %}{{ total_comparisons|intcomma }} total comparisons &middot; {% endif %}<em>Change</em> is places gained or lost since the starting rank from <em>MLAIB</em> record counts{% if fitted %} &middot; ratings are fitted to every comparison; the range is a 95% interval (<a href="{% url 'core:about' %}#uncertainty">how</a>){% endif %}</p>
     <table class="leaderboard-table">
       <thead>
         <tr>
@@ -40,7 +42,7 @@
       <tbody>
       {% for obj in page_obj %}
         <tr>
-          <td class="rank">{{ page_obj.start_index|add:forloop.counter0 }}</td>
+          <td class="rank">{{ obj.rank }}</td>
           {% if mode == 'works' %}
             <td>
               <a href="{% url 'core:work_detail' pk=obj.pk %}">{{ obj.title }}</a>

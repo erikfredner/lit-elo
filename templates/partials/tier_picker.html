@@ -1,0 +1,7 @@
+<div class="scope-picker tier-picker">
+  <div class="scope-row">
+    <span class="scope-label">Tier:</span>
+    <a href="{{ tiers_url }}">All</a>
+    {% for t in tier_links %}<a href="{{ t.url }}" {% if t.tier == tier %}class="current" aria-current="page"{% endif %}><span class="visually-hidden">Tier </span>{{ t.tier }}</a>{% endfor %}
+  </div>
+</div>

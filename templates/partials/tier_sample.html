@@ -1,0 +1,10 @@
+{% comment %}
+Random members of one tier, with a button that draws again in the browser
+(static/js/tier-sample.js). Expects: mode ("authors"/"works"), sample (items),
+member_pks (everyone it may draw), sample_size, tier, tier_url, tier_count and
+optionally ranks (first, last). Keep the <li> markup in step with the script's.
+The button stays hidden without JavaScript.
+{% endcomment %}<div class="tier-sample" data-mode="{{ mode }}" data-size="{{ sample_size }}" data-members="{{ member_pks|join:',' }}">
+  <ul aria-live="polite">{% for obj in sample %}<li>{% if mode == 'works' %}<a href="{% url 'core:work_detail' pk=obj.pk %}">{{ obj.title }}</a> <span class="muted">{{ obj.author.name }}</span>{% else %}<a href="{% url 'core:author_detail' pk=obj.pk %}">{{ obj.name }}</a>{% endif %}</li>{% endfor %}</ul>
+  <p class="tier-meta">{% if member_pks|length > sample|length %}<button type="button" hidden>Draw others</button> {% endif %}<a href="{{ tier_url }}">{% if tier_count == 1 %}1 {{ mode|slice:':-1' }}{% else %}All {{ tier_count }} {{ mode }}{% endif %}<span class="visually-hidden"> in tier {{ tier }}</span></a>{% if ranks %} <span class="muted">{% if tier_count == 1 %}rank {{ ranks.0 }}{% else %}ranks {{ ranks.0 }}&ndash;{{ ranks.1 }}{% endif %}</span>{% endif %}</p>
+</div>

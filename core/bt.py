@@ -24,7 +24,8 @@ with each other) get honest rank ranges.
 
 ``refit(content_type)`` fits every scope (all judges pooled, each model, each
 maker, and for each prompt experiment ``model:<slug>@<prompt>`` plus the
-judges pooled, ``all@<prompt>``) and replaces the ``FittedRating`` rows that the site displays.
+judges pooled, ``all@<prompt>``), cuts the published ones into tiers
+(``core.tiers``) and replaces the ``FittedRating`` rows that the site displays.
 """
 
 from __future__ import annotations
@@ -176,7 +177,8 @@ def refit(content_type: str, sigma: float = DEFAULT_SIGMA) -> dict[str, int]:
     from django.db import transaction
 
     from .models import FittedRating, LLMMatchup, SystemPrompt
-    from .ratings import scopes_for
+    from .ratings import is_variant_scope, scopes_for
+    from .tiers import tiers_by_scope
 
     variants = {p.pk: p.variant for p in SystemPrompt.objects.all()}
     games_by_scope: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
@@ -191,7 +193,7 @@ def refit(content_type: str, sigma: float = DEFAULT_SIGMA) -> dict[str, int]:
         for scope in [*scopes, f"all@{variant}"] if variant else ["all", *scopes]:
             games_by_scope[scope].append(g)
 
-    rows, summary = [], {}
+    rows, summary, published = [], {}, {}
     for scope, games in sorted(games_by_scope.items()):
         played: dict[int, int] = defaultdict(int)
         for a, b, _ in games:
@@ -213,6 +215,11 @@ def refit(content_type: str, sigma: float = DEFAULT_SIGMA) -> dict[str, int]:
                 games=played[pk],
             ))
         summary[scope] = len(ids)
+        if not is_variant_scope(scope):
+            published[scope] = f
+    tiers = tiers_by_scope(published)
+    for row in rows:
+        row.tier = tiers.get(row.scope, {}).get(row.item_id)
     with transaction.atomic():
         FittedRating.objects.filter(content_type=content_type).delete()
         FittedRating.objects.bulk_create(rows, batch_size=2000)

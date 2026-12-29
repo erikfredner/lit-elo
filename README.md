@@ -5,7 +5,7 @@ This repository holds two things built on the same data:
 - A website that ranks American authors and works by canonicity, using ratings from head-to-head comparisons judged by large language models: <https://fredner.org/lit-elo/>.
 - A research project that studies those rankings against scholarly attention in the *MLA International Bibliography* (MLAIB): how LLMs' canons depend on the question asked, and where they diverge from the MLAIB by gender, ethnicity, period and form.
 
-Authors and works come from the MLAIB. Each item starts from a prior based on its MLAIB record count. LLM judges then compare pairs of items, asking each pair in both orders. Ratings are a Bradley–Terry fit over all comparisons, reported on the Elo scale.
+Authors and works come from the MLAIB. Each item starts from a prior based on its MLAIB record count. LLM judges then compare pairs of items, asking each pair in both orders. Ratings are a Bradley–Terry fit over all comparisons, reported on the Elo scale. Each ranking is also divided into numbered tiers of items that the comparisons can't clearly tell apart, shown on the site's Tiers pages.
 
 ## Setup
 

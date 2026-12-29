@@ -17,7 +17,7 @@
     {% if work.publication_year %}<p>{{ work.publication_year }}</p>{% endif %}
     {% if work.form %}<p>{{ work.form|capfirst }}</p>{% endif %}
 
-    <p>Rank&nbsp;#{{ rank }}{% if fit and fit.rank_lo != fit.rank_hi %} <span class="muted">(likely {{ fit.rank_lo }}&ndash;{{ fit.rank_hi }})</span>{% endif %} &middot; {% if fit %}Rating&nbsp;{{ fit.rating|floatformat:0 }}&nbsp;<span class="muted">&plusmn;{{ fit_ci|floatformat:0 }}</span> &middot; Elo&nbsp;{{ work.elo_rating|floatformat:0 }}{% else %}Elo&nbsp;{{ work.elo_rating|floatformat:0 }}{% endif %} &middot; <a href="{% url 'core:work_comparisons' pk=work.pk %}">{{ comparison_count }} match{{ comparison_count|pluralize:"es" }}</a></p>
+    <p>Rank&nbsp;#{{ rank }}{% if fit and fit.rank_lo != fit.rank_hi %} <span class="muted">(likely {{ fit.rank_lo }}&ndash;{{ fit.rank_hi }})</span>{% endif %} &middot; {% if tier %}<a href="{{ tier_url }}">Tier&nbsp;{{ tier }}</a>&nbsp;<span class="muted">of {{ n_tiers }}</span> &middot; {% endif %}{% if fit %}Rating&nbsp;{{ fit.rating|floatformat:0 }}&nbsp;<span class="muted">&plusmn;{{ fit_ci|floatformat:0 }}</span> &middot; Elo&nbsp;{{ work.elo_rating|floatformat:0 }}{% else %}Elo&nbsp;{{ work.elo_rating|floatformat:0 }}{% endif %} &middot; <a href="{% url 'core:work_comparisons' pk=work.pk %}">{{ comparison_count }} match{{ comparison_count|pluralize:"es" }}</a></p>
     {% if mlaib_rank %}<p>Started at #{{ mlaib_rank }} by <em>MLAIB</em> record count{% if rank_change %} &middot; {% include 'partials/rank_change.html' with change=rank_change %} {% if rank_change > 0 %}up{% else %}down{% endif %} to #{{ rank }}{% else %} &middot; unchanged{% endif %}</p>{% endif %}
 
     {% if elo_history_json %}
@@ -29,6 +29,13 @@
 <p><a href="{{ work.get_google_search_url }}" target="_blank" rel="noopener">Look up &rarr;</a></p>
 
     {% with scope_mode='works' %}{% include 'partials/scope_ratings.html' %}{% endwith %}
+
+    {% if tier_mates %}
+    <h2>Also in tier {{ tier }}</h2>
+    <p>{{ tier_mate_pks|length }} other work{{ tier_mate_pks|length|pluralize }} of about the same canonicity, according to all models{% if tier_mate_pks|length > tier_mates|length %}; {{ tier_mates|length }} at random{% endif %} (<a href="{% url 'core:about' %}#tiers">how tiers are drawn</a>).</p>
+    {% include 'partials/tier_sample.html' with mode='works' sample=tier_mates member_pks=tier_mate_pks %}
+    <script src="{% static 'js/tier-sample.js' %}"></script>
+    {% endif %}
 
     {% if works_with_rank|length > 1 %}
     <h2>Other works by {{ work.author.name }}</h2>

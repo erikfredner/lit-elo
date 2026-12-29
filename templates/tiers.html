@@ -1,0 +1,45 @@
+{% load static %}
+<!DOCTYPE html><html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="{% static 'css/custom.css' %}">
+</head>
+<body>
+  {% include 'partials/nav.html' %}
+
+  <main id="main" tabindex="-1" class="leaderboard">
+    <h1>{{ title }}</h1>
+    <div class="scope-picker">
+      <div class="scope-row">
+        <span class="scope-label">Show:</span>
+        <a href="{{ authors_url }}" {% if mode == 'authors' %}class="current" aria-current="true"{% endif %}>Authors</a>
+        <a href="{{ works_url }}" {% if mode == 'works' %}class="current" aria-current="true"{% endif %}>Works</a>
+      </div>
+    </div>
+    {% include 'partials/scope_picker.html' %}
+    {% if subtitle %}<p class="subtitle">{{ subtitle }}</p>{% endif %}
+
+    {% if rows %}
+    <p>Tier 1 is the most canonical. {{ mode|capfirst }} share a tier when {% if scoped %}this model’s verdicts don’t{% else %}the models’ verdicts, disagreements included, don’t{% endif %} clearly place them below the tier’s highest-rated {{ mode|slice:':-1' }} (<a href="{% url 'core:about' %}#tiers">how tiers are drawn</a>). Large tiers show {{ sample_size }} {{ mode }} at random.</p>
+    <table class="tier-list">
+      <thead><tr><th class="rank">Tier</th><th>{{ mode|capfirst }}</th></tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr id="tier-{{ row.tier }}">
+          <th scope="row" class="tier-number"><a href="{{ row.url }}">{{ row.tier }}</a></th>
+          <td>
+            {% include 'partials/tier_sample.html' with sample=row.sample member_pks=row.member_pks tier=row.tier tier_url=row.url tier_count=row.count ranks=row.ranks %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <script src="{% static 'js/tier-sample.js' %}"></script>
+    {% else %}
+    <p>No tiers yet.</p>
+    {% endif %}
+  </main>
+</body>
+</html>

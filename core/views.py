@@ -9,12 +9,17 @@ from django.http import Http404, JsonResponse
 from .models import Author, Work, LLMMatchup
 from .constants import DEFAULT_ELO_RATING
 from . import rankings
+from .tiers import sample
 from .ratings import scope_from_key, scope_key as key_for_scope
 from .search_index import build_search_index
 
 # Pages are frozen to flat files by build_static, so pagination lives in the
 # path (…/page/N/) rather than a query string, which static hosting ignores.
 PAGE_SIZE = 50
+
+TIER_SAMPLE = 8         # items drawn from each tier on the tiers page
+TIER_MATES_SAMPLE = 6   # items drawn from an item's own tier on its page
+
 
 def _chart_json(series):
     keys = ('name', 'by', 'role', 'rank', 'mlaib_rank', 'change', 'history')
@@ -96,67 +101,163 @@ def _annotate_intervals(objs) -> None:
         o.bar_point = round(100 * (o.fit.rating - lo) / span, 2)
 
 
-def _overall_leaderboard(request, mode, page):
+def _noun(mode):
+    return "Authors" if mode == "authors" else "Works"
+
+
+def _lb_url(mode, scope=None, tier=None) -> str:
+    """URL of a leaderboard, optionally one judge's and/or limited to one tier."""
+    name, kwargs = f'core:{mode}_lb', {}
+    if scope:
+        name, kwargs['scope_key'] = f'{name}_scoped', key_for_scope(scope)
+    if tier:
+        name, kwargs['tier'] = f'{name}_tier', tier
+    return reverse(name, kwargs=kwargs)
+
+
+def _tiers_url(mode, scope=None) -> str:
+    if scope:
+        return reverse(f'core:{mode}_tiers_scoped', kwargs={'scope_key': key_for_scope(scope)})
+    return reverse(f'core:{mode}_tiers')
+
+
+def _judge_nav(mode, scope, url_for) -> dict:
+    """The judge picker, with each judge's link from ``url_for(scope or None)``."""
+    nav = rankings.scope_nav(rankings.content_type_for(mode), scope)
+    nav['all_judges_url'] = url_for(None)
+    for s in nav['scope_makers'] + nav['scope_models']:
+        # A maker's only model has the same tiers as the maker; link to the model's.
+        s['url'] = url_for(s['scope'], s.get('only_model') or s['scope'])
+    return nav
+
+
+def _scope_or_404(scope_key):
+    try:
+        return scope_from_key(scope_key)
+    except ValueError:
+        raise Http404("Unknown judge")
+
+
+def _leaderboard_context(mode, scope, tier, page) -> dict:
+    """Context shared by the all-judges leaderboard (``scope`` None) and one judge's.
+
+    With ``tier``, only that tier's rows, as a page of the Tiers section; the
+    full leaderboards are plain rankings and don't mention tiers.
+    """
     content_type = rankings.content_type_for(mode)
-    items = rankings.fitted_ranking(content_type)
+    items = rankings.fitted_ranking(content_type, scope or "all")
+    if scope and not items:
+        raise Http404("No ratings for this judge")
+    fitted = bool(items and items[0].fit)
+    for i, obj in enumerate(items, start=1):
+        obj.rank = i
+    if tier is not None:
+        items = [obj for obj in items if obj.fit and obj.fit.tier == tier]
+        if not items:
+            raise Http404("No such tier")
     paginator = Paginator(items, PAGE_SIZE)
     page_obj = paginator.get_page(page)
-    counts = _matchup_counts(content_type, [obj.pk for obj in page_obj])
     starting = rankings.mlaib_ranks(content_type)
-    for i, obj in enumerate(page_obj):
+    for obj in page_obj:
+        rankings.annotate_rank_change(obj, obj.rank, starting)
+    _annotate_intervals(page_obj)
+
+    def judge_url(other, same_tiers=None):
+        """Another judge's leaderboard; from a tier page, its same tier (all its tiers if it has fewer)."""
+        if tier is None:
+            return _lb_url(mode, other)
+        if tier in rankings.tier_sizes(content_type, same_tiers or 'all'):
+            return _lb_url(mode, same_tiers, tier)
+        return _tiers_url(mode, same_tiers)
+
+    ctx = {
+        "page_obj": page_obj,
+        "title": f"{_noun(mode)} by Canonicity",
+        "mode": mode,
+        "fitted": fitted,
+        "page_items": _pagination_items(page_obj.number, paginator.num_pages),
+        "current_page": f"{mode}_lb",
+        "page_url_prefix": _lb_url(mode, scope, tier) + 'page/',
+        **_judge_nav(mode, scope, judge_url),
+    }
+    if tier is not None:
+        ctx |= {
+            "title": f"Tier {tier} {_noun(mode)}",
+            "current_page": "tiers",
+            "tier": tier,
+            "tier_leader": items[0],
+            "tier_count": len(items),
+            "tier_ranks": (items[0].rank, items[-1].rank),
+            "tier_links": [{'tier': t, 'url': _lb_url(mode, scope, t)}
+                           for t in rankings.tier_sizes(content_type, scope or 'all')],
+            "tiers_url": _tiers_url(mode, scope),
+        }
+    return ctx
+
+
+def overall_leaderboard(request, mode, tier=None, page=1):
+    ctx = _leaderboard_context(mode, None, tier, page)
+    content_type = rankings.content_type_for(mode)
+    counts = _matchup_counts(content_type, [obj.pk for obj in ctx["page_obj"]])
+    for obj in ctx["page_obj"]:
         obj.comp_count = counts.get(obj.pk, 0)
         obj.display_elo = obj.elo_rating
-        rankings.annotate_rank_change(obj, page_obj.start_index() + i, starting)
-    _annotate_intervals(page_obj)
-    noun = "Authors" if mode == "authors" else "Works"
-    return render(request, "leaderboard.html", {
-        "page_obj": page_obj,
-        "title": f"{noun} by Canonicity",
-        "mode": mode,
-        "fitted": bool(items and items[0].fit),
-        "page_items": _pagination_items(page_obj.number, paginator.num_pages),
-        "total_comparisons": LLMMatchup.objects.filter(content_type=content_type).count(),
-        "current_page": f"{mode}_lb",
-        "page_url_prefix": reverse(f'core:{mode}_lb') + 'page/',
-        **rankings.scope_nav(content_type, None),
-    })
+    if not tier:  # slow to count, and tier pages don't show it
+        ctx["total_comparisons"] = LLMMatchup.objects.filter(content_type=content_type).count()
+    return render(request, "leaderboard.html", ctx)
 
 
-def author_leaderboard(request, page=1):
-    return _overall_leaderboard(request, "authors", page)
-
-
-def work_leaderboard(request, page=1):
-    return _overall_leaderboard(request, "works", page)
-
-
-def _scoped_leaderboard_context(mode, scope, items, page_number, overall_ranks):
+def scoped_leaderboard(request, mode, scope_key, tier=None, page=1):
+    scope = _scope_or_404(scope_key)
+    ctx = _leaderboard_context(mode, scope, tier, page)
     content_type = rankings.content_type_for(mode)
-    paginator = Paginator(items, PAGE_SIZE)
-    page_obj = paginator.get_page(page_number)
-    starting = rankings.mlaib_ranks(content_type)
-    for i, obj in enumerate(page_obj):
-        rankings.annotate_rank_change(obj, page_obj.start_index() + i, starting)
+    overall = {obj.pk: i for i, obj in enumerate(rankings.fitted_ranking(content_type), start=1)}
+    for obj in ctx["page_obj"]:
         obj.comp_count = obj.fit.games if obj.fit else obj.scope_games
         obj.display_elo = getattr(obj, 'scope_elo', None)
-        obj.overall_rank = overall_ranks.get(obj.pk)
-    _annotate_intervals(page_obj)
-    noun = "Authors" if mode == "authors" else "Works"
-    nav = rankings.scope_nav(content_type, scope)
-    return {
-        "page_obj": page_obj,
-        "title": f"{noun} by Canonicity",
-        "subtitle": f"According to {rankings.scope_title(scope, nav)}",
-        "mode": mode,
+        obj.overall_rank = overall.get(obj.pk)
+    ctx |= {
+        "subtitle": f"According to {rankings.scope_title(scope, ctx)}",
         "scoped": True,
-        "fitted": bool(items and items[0].fit),
-        "page_items": _pagination_items(page_obj.number, paginator.num_pages),
-        "total_comparisons": LLMMatchup.objects.filter(
-            content_type=content_type, model_used__in=_scope_models(scope)).count(),
-        "current_page": f"{mode}_lb",
-        "page_url_prefix": reverse(f'core:{mode}_lb_scoped', kwargs={'scope_key': key_for_scope(scope)}) + 'page/',
-        **nav,
     }
+    if not tier:
+        ctx["total_comparisons"] = LLMMatchup.objects.filter(
+            content_type=content_type, model_used__in=_scope_models(scope)).count()
+    return render(request, "leaderboard.html", ctx)
+
+
+def tiers(request, mode, scope_key=None):
+    """Every tier of one leaderboard, each with a random sample of its members."""
+    scope = _scope_or_404(scope_key) if scope_key else None
+    content_type = rankings.content_type_for(mode)
+    items = rankings.fitted_ranking(content_type, scope or "all")
+    if scope and not items:
+        raise Http404("No ratings for this judge")
+    members = {}
+    for obj in items:
+        if obj.fit and obj.fit.tier:
+            members.setdefault(obj.fit.tier, []).append(obj)
+    rows = [{
+        'tier': tier,
+        'count': len(objs),
+        'ranks': (objs[0].fit.rank, objs[-1].fit.rank),
+        'url': _lb_url(mode, scope, tier),
+        'sample': sample(objs, TIER_SAMPLE, seed=f"{content_type}:{scope}:{tier}"),
+        'member_pks': [obj.pk for obj in objs],
+    } for tier, objs in members.items()]
+    nav = _judge_nav(mode, scope, lambda other, same_tiers=None: _tiers_url(mode, same_tiers))
+    return render(request, "tiers.html", {
+        "title": f"Tiers of {_noun(mode)}",
+        "subtitle": f"According to {rankings.scope_title(scope, nav)}" if scope else None,
+        "mode": mode,
+        "scoped": bool(scope),
+        "rows": rows,
+        "sample_size": TIER_SAMPLE,
+        "authors_url": _tiers_url("authors", scope),
+        "works_url": _tiers_url("works", scope),
+        "current_page": "tiers",
+        **nav,
+    })
 
 
 def _scope_models(scope: str) -> list[str]:
@@ -167,20 +268,6 @@ def _scope_models(scope: str) -> list[str]:
     from .ratings import model_maker
     used = LLMMatchup.objects.values_list('model_used', flat=True).distinct()
     return [m for m in used if model_maker(m) == value]
-
-
-def scoped_leaderboard(request, mode, scope_key, page=1):
-    try:
-        scope = scope_from_key(scope_key)
-    except ValueError:
-        raise Http404("Unknown judge")
-    content_type = rankings.content_type_for(mode)
-    items = rankings.fitted_ranking(content_type, scope)
-    if not items:
-        raise Http404("No ratings for this judge")
-    overall = {obj.pk: i + 1 for i, obj in enumerate(rankings.fitted_ranking(content_type))}
-    ctx = _scoped_leaderboard_context(mode, scope, items, page, overall)
-    return render(request, "leaderboard.html", ctx)
 
 
 def judges(request):
@@ -218,6 +305,23 @@ def _starting_rank_context(content_type: str, pk: int, rank: int) -> dict:
     return {
         'mlaib_rank': mlaib_rank,
         'rank_change': None if mlaib_rank is None else mlaib_rank - rank,
+    }
+
+
+def _tier_context(content_type: str, fit) -> dict:
+    """An item's tier on the all-judges leaderboard, with a random sample of the others in it."""
+    if fit is None or fit.tier is None:
+        return {}
+    mode = f'{content_type}s'
+    mates, pks = rankings.tier_mates(content_type, fit, TIER_MATES_SAMPLE)
+    return {
+        'tier': fit.tier,
+        'n_tiers': max(rankings.tier_sizes(content_type)),
+        'tier_url': _lb_url(mode, tier=fit.tier),
+        'tier_count': len(pks) + 1,
+        'tier_mates': mates,
+        'tier_mate_pks': pks,
+        'sample_size': TIER_MATES_SAMPLE,
     }
 
 
@@ -272,6 +376,7 @@ def author_detail(request, pk):
         'author': author,
         'rank': rank,
         **_starting_rank_context('author', author.pk, rank),
+        **_tier_context('author', fit),
         'fit': fit,
         'fit_ci': 1.96 * fit.se if fit else None,
         'works_with_rank': works_with_rank,
@@ -295,6 +400,7 @@ def work_detail(request, pk):
         'work': work,
         'rank': rank,
         **_starting_rank_context('work', work.pk, rank),
+        **_tier_context('work', fit),
         'fit': fit,
         'fit_ci': 1.96 * fit.se if fit else None,
         'works_with_rank': works_with_rank,

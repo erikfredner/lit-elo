@@ -8,18 +8,30 @@ def leaderboard_redirect(request):
     """Redirect generic leaderboard to authors leaderboard"""
     return redirect('core:authors_lb')
 
+
+def _mode_urls(mode):
+    """Leaderboard and tier pages for "authors" or "works".
+
+    Leaderboards can be narrowed to one judge (by/<scope_key>/), one tier
+    (tier/<n>/) or both; each has numbered pages.
+    """
+    urls = []
+    for judge, judge_name in (("", ""), ("by/<str:scope_key>/", "_scoped")):
+        view = views.scoped_leaderboard if judge else views.overall_leaderboard
+        for tier, tier_name in (("", ""), ("tier/<int:tier>/", "_tier")):
+            route, name = f"leaderboard/{mode}/{judge}{tier}", f"{mode}_lb{judge_name}{tier_name}"
+            urls.append(path(route, view, {"mode": mode}, name=name))
+            urls.append(path(f"{route}page/<int:page>/", view, {"mode": mode}, name=f"{name}_page"))
+        urls.append(path(f"tiers/{mode}/{judge}", views.tiers, {"mode": mode}, name=f"{mode}_tiers{judge_name}"))
+    return urls
+
+
 urlpatterns = [
     path("", views.home, name="home"),
     path("about/", views.about, name="about"),
     path("leaderboard/", leaderboard_redirect, name="leaderboard"),
-    path("leaderboard/authors/", views.author_leaderboard, name="authors_lb"),
-    path("leaderboard/authors/page/<int:page>/", views.author_leaderboard, name="authors_lb_page"),
-    path("leaderboard/works/", views.work_leaderboard, name="works_lb"),
-    path("leaderboard/works/page/<int:page>/", views.work_leaderboard, name="works_lb_page"),
-    path("leaderboard/authors/by/<str:scope_key>/", views.scoped_leaderboard, {"mode": "authors"}, name="authors_lb_scoped"),
-    path("leaderboard/authors/by/<str:scope_key>/page/<int:page>/", views.scoped_leaderboard, {"mode": "authors"}, name="authors_lb_scoped_page"),
-    path("leaderboard/works/by/<str:scope_key>/", views.scoped_leaderboard, {"mode": "works"}, name="works_lb_scoped"),
-    path("leaderboard/works/by/<str:scope_key>/page/<int:page>/", views.scoped_leaderboard, {"mode": "works"}, name="works_lb_scoped_page"),
+    *_mode_urls("authors"),
+    *_mode_urls("works"),
     path("judges/", views.judges, name="judges"),
     path("search/", views.search, name="search"),
     path("search-data.json", views.search_data, name="search_data"),
